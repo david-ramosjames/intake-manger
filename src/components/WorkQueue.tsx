@@ -409,7 +409,6 @@ export function WorkQueue({
     .filter((row) => !filtersNow.leadSource || leadSourceLabel(row) === filtersNow.leadSource)
     .filter((row) => !filtersNow.screen || screenByLabel(row) === filtersNow.screen)
     .filter((row) => !filtersNow.intake || intakeByLabel(row) === filtersNow.intake)
-    .filter((row) => !filtersNow.entry || row.entry === filtersNow.entry)
     .filter((row) => !filters.type || columnValue(row, "type") === filters.type)
     .filter((row) => !filters.stage || columnValue(row, "stage") === filters.stage)
     .filter((row) => COLUMNS.every((column) => !filters[column.id] || columnValue(row, column.id) === filters[column.id]))

@@ -8,7 +8,7 @@ import { workGradeOptions, workHandlerOptions, workLeadSourceOptions, workPriori
 export function WorkListFilters({ rows }: { rows: QueueRow[] }) {
   const { values, setValue } = useWorkFilters();
   const optionRows = rows.filter(
-    (row) => inArrivedRange(row.age, values.range) && matchesQueue(values.queue, row.cycle, row.attention) && (!values.entry || row.entry === values.entry),
+    (row) => inArrivedRange(row.age, values.range) && matchesQueue(values.queue, row.cycle, row.attention),
   );
   const gradeOptions = workGradeOptions(optionRows);
   const priorityOptions = workPriorityOptions(optionRows);

@@ -313,7 +313,6 @@ function listHref(input: {
   intake?: string;
   sourceType?: string;
   leadSource?: string;
-  entry?: string;
 }): string {
   const params = new URLSearchParams();
   if (input.funnel === "closed") params.set("funnel", "closed");
@@ -329,7 +328,6 @@ function listHref(input: {
   if (input.intake) params.set("intake", input.intake);
   if (input.sourceType) params.set("sourceType", input.sourceType);
   if (input.leadSource) params.set("leadSource", input.leadSource);
-  if (input.funnel !== "closed" && (input.entry === "New" || input.entry === "In Progress")) params.set("entry", input.entry);
   const query = params.toString();
   return query ? `/work?${query}` : "/work";
 }
@@ -435,7 +433,6 @@ export default async function LeadListPage({
     intake?: string;
     sourceType?: string;
     leadSource?: string;
-    entry?: string;
   }>;
 }) {
   const params = await searchParams;
@@ -455,7 +452,6 @@ export default async function LeadListPage({
   const intake = (params.intake ?? "").trim();
   const sourceType = (params.sourceType ?? "").trim();
   const leadSource = (params.leadSource ?? "").trim();
-  const entry = params.entry === "New" || params.entry === "In Progress" ? params.entry : "";
   const selectedId = params.lead?.trim() || "";
   const { supabase, admin } = await requireStaff();
   const docket = docketBaseUrl();
@@ -976,7 +972,7 @@ export default async function LeadListPage({
   const instantStage = queue !== "nonleads";
 
   return (
-    <WorkFilterState initial={{ grade, priority, screen, intake, sourceType, leadSource, q, range, queue, entry: funnel === "open" && queue !== "nonleads" ? entry : "" }}>
+    <WorkFilterState initial={{ grade, priority, screen, intake, sourceType, leadSource, q, range, queue, entry: "" }}>
     <main className="w-full px-4 py-4 xl:px-6">
       <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
         <div className="flex items-center gap-2">
@@ -987,9 +983,9 @@ export default async function LeadListPage({
           <span className="text-[11px] font-medium uppercase tracking-wide text-slate-400" title={since > recentCutoff() ? "Where leads since the release are now. Signed cases from before the release are left out. Filtering the list below leaves these numbers in place." : "Where leads from the last 30 days are now. Filtering the list below leaves these numbers in place."}>
             {since > recentCutoff() ? "Since release" : "Last 30 days"}
           </span>
-          <WorkMetric href={href({ queue: "contact", q, range, funnel, focus, entry })} active={queue === "contact"} label={CYCLE_LABEL.contact} value={String(metrics.contact)} tone="text-amber-700" instantQueue={instantStage ? "contact" : undefined} />
-          <WorkMetric href={href({ queue: "information", q, range, funnel, focus, entry })} active={queue === "information"} label={CYCLE_LABEL.information} value={String(metrics.information)} tone="text-sky-700" instantQueue={instantStage ? "information" : undefined} />
-          <WorkMetric href={href({ queue: "signing", q, range, funnel, focus, entry })} active={queue === "signing"} label="Finish signing" value={String(metrics.signing)} tone="text-violet-700" instantQueue={instantStage ? "signing" : undefined} />
+          <WorkMetric href={href({ queue: "contact", q, range, funnel, focus })} active={queue === "contact"} label={CYCLE_LABEL.contact} value={String(metrics.contact)} tone="text-amber-700" instantQueue={instantStage ? "contact" : undefined} />
+          <WorkMetric href={href({ queue: "information", q, range, funnel, focus })} active={queue === "information"} label={CYCLE_LABEL.information} value={String(metrics.information)} tone="text-sky-700" instantQueue={instantStage ? "information" : undefined} />
+          <WorkMetric href={href({ queue: "signing", q, range, funnel, focus })} active={queue === "signing"} label="Finish signing" value={String(metrics.signing)} tone="text-violet-700" instantQueue={instantStage ? "signing" : undefined} />
           <WorkMetric href={href({ queue: "signed", q, range, funnel: "closed", focus })} active={queue === "signed" && funnel === "closed"} label="Signed" value={String(metrics.signed)} tone="text-emerald-700" instantQueue={funnel === "closed" ? "signed" : undefined} />
           <span className="flex items-baseline gap-1.5 px-1" title={since > recentCutoff() ? "Signed leads among desired cases since the release." : "Signed leads among desired cases from the last 30 days."}>
             <span className="text-lg font-semibold tabular-nums leading-none text-navy">{conversion}%</span>
@@ -1039,7 +1035,7 @@ export default async function LeadListPage({
       <p className="mt-4 flex flex-wrap gap-3 text-xs text-slate-500">
         <span>Also</span>
         {LEGACY.map((item) => (
-          <WorkFilterLink key={item.id} carryView href={href({ view: item.id, q, range, funnel, focus, entry })} className={view === item.id ? "font-medium text-slate-900" : "hover:text-slate-900"}>
+          <WorkFilterLink key={item.id} carryView href={href({ view: item.id, q, range, funnel, focus })} className={view === item.id ? "font-medium text-slate-900" : "hover:text-slate-900"}>
             {item.label}
           </WorkFilterLink>
         ))}

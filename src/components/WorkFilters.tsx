@@ -171,24 +171,6 @@ export function WorkStatusPills({
           Open
         </button>
       )}
-      {local ? (
-        <button type="button" onClick={() => setEntry("New")} className={pillClass(values.entry === "New")}>
-          New
-        </button>
-      ) : (
-        <button type="button" onClick={() => navigate({ funnel: null, entry: "New", queue: openQueue })} className={pillClass(false)}>
-          New
-        </button>
-      )}
-      {local ? (
-        <button type="button" onClick={() => setEntry("In Progress")} className={pillClass(values.entry === "In Progress")}>
-          In Progress
-        </button>
-      ) : (
-        <button type="button" onClick={() => navigate({ funnel: null, entry: "In Progress", queue: openQueue })} className={pillClass(false)}>
-          In Progress
-        </button>
-      )}
       <button
         type="button"
         onClick={(event) => {

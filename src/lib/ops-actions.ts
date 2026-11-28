@@ -652,9 +652,6 @@ export async function saveLeadDetails(formData: FormData) {
   }
   const officialType = officialCaseType(caseType);
   patch.case_type = officialType && officialType !== "Unknown / No Response" ? officialType : caseType ? "TBD" : null;
-  const excludedCaller =
-    before.caller_class === DATA_ERROR_CLASS ||
-    EXCLUDED_CALLER_CLASSES.includes(before.caller_class as ExcludedCallerClass);
   if (officialType === "Non-PI Legal Matter") {
     patch.caller_class = "non_pi";
     // Do not revive a decline suggestion after staff already closed or referred the lead.
@@ -663,12 +660,8 @@ export async function saveLeadDetails(formData: FormData) {
     patch.caller_class = null;
     patch.practice_area = "personal_injury";
     if (before.close_suggestion === "decline") patch.close_suggestion = null;
-  } else if (excludedCaller) {
-    // Any staff Details save that is not intentionally Non-PI clears sticky
-    // insurance/spam/etc parking so reopen sticks (Jose Espinoza-style bounce-backs).
-    patch.caller_class = null;
   }
-  if (patch.close_suggestion !== "decline" && before.close_suggestion === "not_a_lead" && (caseTypeIsLead(patch.case_type) || excludedCaller)) {
+  if (patch.close_suggestion !== "decline" && before.close_suggestion === "not_a_lead" && caseTypeIsLead(patch.case_type)) {
     patch.close_suggestion = null;
   }
   const reopenNonLead =
@@ -679,10 +672,11 @@ export async function saveLeadDetails(formData: FormData) {
     patch.lead_status = "Working";
     patch.close_reason = null;
     patch.close_suggestion = null;
+    patch.caller_class = null;
   }
   const { error } = await supabase.from("leads").update(reopenNonLead ? { ...patch, follow_up: true, sequence: null } : patch).eq("id", leadId);
   if (error) throw new Error(error.message);
-  if (reopenNonLead || excludedCaller) {
+  if (reopenNonLead) {
     await supabase.from("lead_events").insert({
       lead_id: leadId,
       event_type: "non_lead_restored",

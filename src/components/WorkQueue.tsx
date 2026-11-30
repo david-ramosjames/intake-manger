@@ -1252,7 +1252,7 @@ function LeadFacts({
     setConsultChoice(consultedValue);
   }, [consultedValue, setConsultChoice]);
   const qualifiedValue = nonPi ? "no" : qualified;
-  const desiredValue = nonPi || qualifiedValue === "no" ? "no" : desired;
+  const desiredValue = nonPi || qualifiedValue === "no" ? "no" : row.signed || signedChoice === "yes" ? "yes" : desired;
   const lostValue = nonPi ? "no" : lostChoice;
   // Lost close skips firm decline tags; Non-PI still uses the Non-PI decline tag.
   const declineValue =
@@ -1781,6 +1781,8 @@ function LeadFacts({
             </div>
             {desiredLocked && qualifiedValue === "no" ? (
               <p className="col-span-2 text-xs text-slate-500">Not desired when the lead is not qualified.</p>
+            ) : desiredValue === "yes" && (row.signed || signedChoice === "yes") ? (
+              <p className="col-span-2 text-xs text-slate-500">A signed contract is a desired case.</p>
             ) : null}
             <FieldLabel label="Size">
               <select

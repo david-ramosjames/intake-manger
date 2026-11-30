@@ -732,6 +732,10 @@ export async function saveLeadDetails(formData: FormData) {
     declineTag = "DEC: Non-PI Legal Matter";
   } else if (qualifiedDecision === "no") {
     desiredDecision = "no";
+  } else if (qualifiedDecision === "yes" && (before.signed_case || contractSent(before))) {
+    // A property-damage guide can leave Desired = No. Sending or signing the contract replaces that.
+    desiredDecision = "yes";
+    declineTag = "";
   }
   if (qualifiedDecision === "yes" || qualifiedDecision === "no" || desiredDecision === "yes" || desiredDecision === "no" || desiredDecision === "tbd") {
     const qualifiedTag = qualifiedDecision === "yes" ? QUALIFIED_YES : qualifiedDecision === "no" ? QUALIFIED_NO : "";
@@ -875,14 +879,27 @@ async function closeSignedLead(
 ): Promise<boolean> {
   const { data: lead, error } = await supabase
     .from("leads")
-    .select(`lead_status, case_id, text_sequence_status, ${CLOSE_READY_COLUMNS}`)
+    .select(`lead_status, case_id, close_reason, text_sequence_status, ${CLOSE_READY_COLUMNS}`)
     .eq("id", leadId)
     .maybeSingle();
   if (error || !lead) throw new Error(error?.message ?? "Lead not found");
-  if (lead.lead_status === "Signed" || lead.lead_status === "Promoted") return false;
-  if (lead.signed_case !== true) return false;
+  if (lead.lead_status === "Promoted") return false;
+  if (lead.signed_case !== true && lead.lead_status !== "Signed") return false;
   await stampLeadHandlers(supabase, { id: leadId, ...lead, qualified: true });
   if (closeGaps(lead, "signed").length) return false;
+  if (lead.lead_status === "Signed") {
+    if (lead.close_reason !== "signed") {
+      const { error: reasonError } = await supabase
+        .from("leads")
+        .update({ close_reason: "signed", close_suggestion: null, follow_up: false, sequence: "stop" })
+        .eq("id", leadId);
+      if (reasonError) throw new Error(reasonError.message);
+    }
+    if (lead.text_sequence_status === "active") {
+      await supabase.from("leads").update({ text_sequence_status: "stopped" }).eq("id", leadId);
+    }
+    return true;
+  }
   await closeLead(supabase, leadId, actor, { lead_status: "Signed", close_reason: "signed", event: "signed", path: "signed" });
   if (lead.text_sequence_status === "active") {
     await supabase.from("leads").update({ text_sequence_status: "stopped" }).eq("id", leadId);

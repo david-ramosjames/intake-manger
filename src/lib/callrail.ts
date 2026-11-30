@@ -58,60 +58,84 @@ const CALL_LANGUAGE_FIELDS = [
   "utm_campaign",
 ].join(",");
 
+/** CallRail ids keep the hex in lowercase. A stored uppercase id 404s. */
+function callrailIdVariants(callId: string): string[] {
+  const id = callId.trim();
+  const match = id.match(/^CAL([0-9a-f]+)$/i);
+  if (!match) return id ? [id] : [];
+  return [...new Set([id, `CAL${match[1].toLowerCase()}`, `CAL${match[1].toUpperCase()}`])];
+}
+
+function callMeta(row: {
+  id?: string;
+  source?: string | null;
+  source_name?: string | null;
+  tracking_number_name?: string | null;
+  name?: string | null;
+  landing_page_url?: string | null;
+  last_requested_url?: string | null;
+  campaign?: string | null;
+  utm_campaign?: string | null;
+  milestones?: unknown;
+}, fallbackId: string): CallrailCallMeta {
+  return {
+    id: String(row.id || fallbackId),
+    source: String(row.source ?? "").trim() || null,
+    trackingName: String(row.source_name ?? row.tracking_number_name ?? row.name ?? "").trim() || null,
+    landingPageUrl: String(row.landing_page_url ?? "").trim() || null,
+    lastRequestedUrl: String(row.last_requested_url ?? "").trim() || null,
+    campaign: String(row.campaign ?? "").trim() || null,
+    utmCampaign: String(row.utm_campaign ?? "").trim() || null,
+    milestones: row.milestones ?? null,
+  };
+}
+
 /** One CallRail call — landing page and tracker name for language / source. */
 export async function fetchCallrailCall(callId: string): Promise<CallrailCallMeta | null> {
   const id = callId.trim();
   if (!id || !callrailConfigured()) return null;
-  try {
-    // landing_page_url and milestones are omitted unless requested. Website Pool
-    // (Bing, ChatGPT, and other session calls) keeps lang= on those fields.
-    const payload = await callrail(
-      `/calls/${encodeURIComponent(id)}.json?fields=${CALL_LANGUAGE_FIELDS}`,
-    );
-    const row = payload as {
-      id?: string;
-      source?: string | null;
-      source_name?: string | null;
-      tracking_number_name?: string | null;
-      name?: string | null;
-      landing_page_url?: string | null;
-      last_requested_url?: string | null;
-      campaign?: string | null;
-      utm_campaign?: string | null;
-      milestones?: unknown;
-    };
-    return {
-      id: String(row.id || id),
-      source: String(row.source ?? "").trim() || null,
-      trackingName: String(row.source_name ?? row.tracking_number_name ?? row.name ?? "").trim() || null,
-      landingPageUrl: String(row.landing_page_url ?? "").trim() || null,
-      lastRequestedUrl: String(row.last_requested_url ?? "").trim() || null,
-      campaign: String(row.campaign ?? "").trim() || null,
-      utmCampaign: String(row.utm_campaign ?? "").trim() || null,
-      milestones: row.milestones ?? null,
-    };
-  } catch {
-    return null;
+  for (const variant of callrailIdVariants(id)) {
+    try {
+      // landing_page_url and milestones are omitted unless requested. Website Pool
+      // (Bing, ChatGPT, and other session calls) keeps lang= on those fields.
+      const payload = await callrail(
+        `/calls/${encodeURIComponent(variant)}.json?fields=${CALL_LANGUAGE_FIELDS}`,
+      );
+      return callMeta(payload, variant);
+    } catch (error) {
+      const missing = error instanceof Error && /CallRail returned 404\b/.test(error.message);
+      if (!missing) return null;
+    }
   }
+  return null;
 }
 
 type CallrailPageView = { page_url?: string | null; referrer_url?: string | null };
 
 /** Newest page view first. Later pages hold the earlier landing page. */
+async function pageViewsForId(id: string): Promise<CallrailPageView[] | null> {
+  const first = await callrail(`/calls/${encodeURIComponent(id)}/page_views.json?per_page=100&page=1`);
+  const newest = Array.isArray(first.page_views) ? (first.page_views as CallrailPageView[]) : [];
+  const pages = Number(first.total_pages ?? 1);
+  if (!Number.isFinite(pages) || pages <= 1) return newest;
+  const last = await callrail(`/calls/${encodeURIComponent(id)}/page_views.json?per_page=100&page=${pages}`);
+  const oldest = Array.isArray(last.page_views) ? (last.page_views as CallrailPageView[]) : [];
+  return [...newest, ...oldest];
+}
+
 export async function fetchCallrailPageViews(callId: string): Promise<CallrailPageView[]> {
   const id = callId.trim();
   if (!id || !callrailConfigured()) return [];
-  try {
-    const first = await callrail(`/calls/${encodeURIComponent(id)}/page_views.json?per_page=100&page=1`);
-    const newest = Array.isArray(first.page_views) ? (first.page_views as CallrailPageView[]) : [];
-    const pages = Number(first.total_pages ?? 1);
-    if (!Number.isFinite(pages) || pages <= 1) return newest;
-    const last = await callrail(`/calls/${encodeURIComponent(id)}/page_views.json?per_page=100&page=${pages}`);
-    const oldest = Array.isArray(last.page_views) ? (last.page_views as CallrailPageView[]) : [];
-    return [...newest, ...oldest];
-  } catch {
-    return [];
+  for (const variant of callrailIdVariants(id)) {
+    try {
+      const views = await pageViewsForId(variant);
+      if (views) return views;
+    } catch (error) {
+      const missing = error instanceof Error && /CallRail returned 404\b/.test(error.message);
+      if (!missing) return [];
+    }
   }
+  return [];
 }
 
 /** Landing page, campaign, then the session page the caller opened before dialing. */
@@ -121,7 +145,7 @@ export async function languageForCallrailId(callId: string): Promise<PreferredLa
   const meta = await fetchCallrailCall(id);
   const fromCall = meta ? languageFromCallrailCall(meta) : null;
   if (fromCall) return fromCall;
-  return languageFromPageViews(await fetchCallrailPageViews(id));
+  return languageFromPageViews(await fetchCallrailPageViews(meta?.id || id));
 }
 
 function isoDate(offsetDays: number): string {
@@ -169,7 +193,7 @@ export async function languageForCallerPhone(
       });
     const newest = calls[0];
     if (!newest) return { language: null, callId: null };
-    const callId = String(newest.id ?? "").trim().toUpperCase() || null;
+    const callId = String(newest.id ?? "").trim() || null;
     const fromCall = languageFromCallrailCall(metaFromCall(newest, callId ?? ""));
     if (fromCall) return { language: fromCall, callId };
     if (!callId) return { language: null, callId: null };

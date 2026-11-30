@@ -616,7 +616,9 @@ export async function saveLeadDetails(formData: FormData) {
   }
   if (formData.has("preferred_language")) {
     const chosenLanguage = text(formData, "preferred_language");
-    patch.preferred_language = chosenLanguage === "en" || chosenLanguage === "es" ? chosenLanguage : null;
+    // The dropdown saves a clear on its own. A blank value here is the form
+    // that was open before the landing page filled the language in.
+    if (chosenLanguage === "en" || chosenLanguage === "es") patch.preferred_language = chosenLanguage;
   }
   if (!keepPhone) {
     patch.phone = phone;

@@ -1,4 +1,6 @@
 import { languageForCallerPhone, languageForCallrailId } from "@/lib/callrail";
+import { rememberPreferredLanguage } from "@/lib/preferred-language-fill";
+import { createSupabaseServiceClient } from "@/lib/supabase/service";
 
 export const runtime = "nodejs";
 
@@ -11,14 +13,25 @@ export async function POST(request: Request) {
   }
   const body = (await request.json().catch(() => null)) as { call_id?: unknown; phone?: unknown } | null;
   const callId = typeof body?.call_id === "string" ? body.call_id.trim() : "";
-  if (/^CAL[0-9a-f]+$/i.test(callId)) {
-    const language = await languageForCallrailId(callId);
-    return Response.json({ language, call_id: callId.toUpperCase() });
-  }
   const phone = typeof body?.phone === "string" ? body.phone : "";
-  if (phone.replace(/\D/g, "").length < 10) {
-    return Response.json({ language: null, call_id: null });
+  const validCall = /^CAL[0-9a-f]+$/i.test(callId);
+  let language = validCall ? await languageForCallrailId(callId) : null;
+  let resolvedCallId = validCall ? callId : null;
+  if (!language && phone.replace(/\D/g, "").length >= 10) {
+    const found = await languageForCallerPhone(phone);
+    language = found.language;
+    resolvedCallId = found.callId || resolvedCallId;
   }
-  const found = await languageForCallerPhone(phone);
-  return Response.json({ language: found.language, call_id: found.callId });
+  if (language === "en" || language === "es") {
+    try {
+      await rememberPreferredLanguage(createSupabaseServiceClient(), {
+        language,
+        phone,
+        callId: resolvedCallId,
+      });
+    } catch {
+      // The text can still go out in this language. The queue fill retries on the cron.
+    }
+  }
+  return Response.json({ language, call_id: resolvedCallId });
 }

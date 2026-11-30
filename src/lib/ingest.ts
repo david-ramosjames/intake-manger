@@ -35,7 +35,7 @@ async function languageForSlackLead(
   text: string,
   summary: string | null,
 ): Promise<{ language: PreferredLanguage | null; callId: string | null }> {
-  const callId = callrailCallId(text)?.toUpperCase() ?? null;
+  const callId = callrailCallId(text) ?? null;
   const inferred = inferPreferredLanguage({ text, summary });
   if (inferred || !callId) return { language: inferred, callId };
   return { language: await languageForCallrailId(callId), callId };

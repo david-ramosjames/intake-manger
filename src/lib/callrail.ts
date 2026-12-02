@@ -33,8 +33,17 @@ export async function fetchCallrailTags(): Promise<{ id: string; name: string }[
     .filter((tag) => tag.name);
 }
 
+/** CallRail accepts CAL plus lowercase hex. The same id in uppercase 404s. */
+export function canonicalCallrailId(callId: string | null | undefined): string | null {
+  const id = callId?.trim() ?? "";
+  if (!id) return null;
+  const match = id.match(/^CAL([0-9a-f]+)$/i);
+  if (!match) return id;
+  return `CAL${match[1].toLowerCase()}`;
+}
+
 export function callrailCallId(text: string | null | undefined): string | null {
-  return text?.match(/event_id=(CAL[0-9a-f]+)/i)?.[1] ?? null;
+  return canonicalCallrailId(text?.match(/event_id=(CAL[0-9a-f]+)/i)?.[1]);
 }
 
 export type CallrailCallMeta = {
@@ -58,14 +67,6 @@ const CALL_LANGUAGE_FIELDS = [
   "utm_campaign",
 ].join(",");
 
-/** CallRail ids keep the hex in lowercase. A stored uppercase id 404s. */
-function callrailIdVariants(callId: string): string[] {
-  const id = callId.trim();
-  const match = id.match(/^CAL([0-9a-f]+)$/i);
-  if (!match) return id ? [id] : [];
-  return [...new Set([id, `CAL${match[1].toLowerCase()}`, `CAL${match[1].toUpperCase()}`])];
-}
-
 function callMeta(row: {
   id?: string;
   source?: string | null;
@@ -79,7 +80,7 @@ function callMeta(row: {
   milestones?: unknown;
 }, fallbackId: string): CallrailCallMeta {
   return {
-    id: String(row.id || fallbackId),
+    id: canonicalCallrailId(String(row.id || fallbackId)) ?? String(row.id || fallbackId),
     source: String(row.source ?? "").trim() || null,
     trackingName: String(row.source_name ?? row.tracking_number_name ?? row.name ?? "").trim() || null,
     landingPageUrl: String(row.landing_page_url ?? "").trim() || null,
@@ -92,22 +93,16 @@ function callMeta(row: {
 
 /** One CallRail call — landing page and tracker name for language / source. */
 export async function fetchCallrailCall(callId: string): Promise<CallrailCallMeta | null> {
-  const id = callId.trim();
+  const id = canonicalCallrailId(callId);
   if (!id || !callrailConfigured()) return null;
-  for (const variant of callrailIdVariants(id)) {
-    try {
-      // landing_page_url and milestones are omitted unless requested. Website Pool
-      // (Bing, ChatGPT, and other session calls) keeps lang= on those fields.
-      const payload = await callrail(
-        `/calls/${encodeURIComponent(variant)}.json?fields=${CALL_LANGUAGE_FIELDS}`,
-      );
-      return callMeta(payload, variant);
-    } catch (error) {
-      const missing = error instanceof Error && /CallRail returned 404\b/.test(error.message);
-      if (!missing) return null;
-    }
+  try {
+    // landing_page_url and milestones are omitted unless requested. Website Pool
+    // (Bing, ChatGPT, and other session calls) keeps lang= on those fields.
+    const payload = await callrail(`/calls/${encodeURIComponent(id)}.json?fields=${CALL_LANGUAGE_FIELDS}`);
+    return callMeta(payload, id);
+  } catch {
+    return null;
   }
-  return null;
 }
 
 type CallrailPageView = { page_url?: string | null; referrer_url?: string | null };
@@ -124,18 +119,13 @@ async function pageViewsForId(id: string): Promise<CallrailPageView[] | null> {
 }
 
 export async function fetchCallrailPageViews(callId: string): Promise<CallrailPageView[]> {
-  const id = callId.trim();
+  const id = canonicalCallrailId(callId);
   if (!id || !callrailConfigured()) return [];
-  for (const variant of callrailIdVariants(id)) {
-    try {
-      const views = await pageViewsForId(variant);
-      if (views) return views;
-    } catch (error) {
-      const missing = error instanceof Error && /CallRail returned 404\b/.test(error.message);
-      if (!missing) return [];
-    }
+  try {
+    return (await pageViewsForId(id)) ?? [];
+  } catch {
+    return [];
   }
-  return [];
 }
 
 /** Landing page, campaign, then the session page the caller opened before dialing. */
@@ -156,7 +146,7 @@ function isoDate(offsetDays: number): string {
 
 function metaFromCall(row: Record<string, unknown>, fallbackId: string): CallrailCallMeta {
   return {
-    id: String(row.id || fallbackId),
+    id: canonicalCallrailId(String(row.id || fallbackId)) ?? String(row.id || fallbackId),
     source: String(row.source ?? "").trim() || null,
     trackingName: String(row.source_name ?? row.tracking_number_name ?? row.name ?? "").trim() || null,
     landingPageUrl: String(row.landing_page_url ?? "").trim() || null,
@@ -193,7 +183,7 @@ export async function languageForCallerPhone(
       });
     const newest = calls[0];
     if (!newest) return { language: null, callId: null };
-    const callId = String(newest.id ?? "").trim() || null;
+    const callId = canonicalCallrailId(String(newest.id ?? ""));
     const fromCall = languageFromCallrailCall(metaFromCall(newest, callId ?? ""));
     if (fromCall) return { language: fromCall, callId };
     if (!callId) return { language: null, callId: null };
@@ -217,7 +207,8 @@ export async function fetchCallrailSources(startDate: string, endDate: string): 
     for (const call of calls) {
       const row = call as { id?: string; source?: string | null };
       const source = String(row.source ?? "").trim();
-      if (row.id && source) sources.set(String(row.id).toUpperCase(), source);
+      const id = canonicalCallrailId(String(row.id ?? ""));
+      if (id && source) sources.set(id, source);
     }
     const total = Number(payload.total_pages ?? page);
     if (page >= total || calls.length === 0) break;
@@ -255,7 +246,7 @@ export async function attachCallrailSources<T extends {
   let filled = 0;
   await Promise.all(
     missing.map(async (lead) => {
-      const callId = (lead.callrail_call_id?.trim() || callrailCallId(lead.case_detail) || "").toUpperCase();
+      const callId = canonicalCallrailId(lead.callrail_call_id?.trim() || callrailCallId(lead.case_detail) || "") ?? "";
       const raw = callId ? sources.get(callId) : null;
       if (!raw) return;
       const canonical = canonicalLeadSource(raw);
@@ -285,11 +276,13 @@ function tagNames(value: unknown): string[] {
 
 /** Keep tags that are not part of this set, then apply the lead's current tags. */
 export async function pushCallrailTags(callId: string, tags: string[], managed: readonly string[]): Promise<void> {
-  const payload = await callrail(`/calls/${encodeURIComponent(callId)}.json`);
+  const id = canonicalCallrailId(callId);
+  if (!id) throw new Error("CallRail did not take the tags.");
+  const payload = await callrail(`/calls/${encodeURIComponent(id)}.json`);
   const owned = new Set(managed);
   const kept = tagNames(payload.tags).filter((tag) => !owned.has(tag));
   const next = [...new Set([...kept, ...tags])];
-  await callrail(`/calls/${encodeURIComponent(callId)}.json`, {
+  await callrail(`/calls/${encodeURIComponent(id)}.json`, {
     method: "PUT",
     body: JSON.stringify({ tags: next }),
   });

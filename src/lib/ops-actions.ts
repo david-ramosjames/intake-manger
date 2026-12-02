@@ -767,8 +767,8 @@ export async function saveLeadDetails(formData: FormData) {
       try {
         await pushCallrailTags(before.callrail_call_id, tagged.tags, MANAGED_CALLRAIL_TAGS);
       } catch (err) {
-        const message = err instanceof Error ? err.message : "CallRail did not take the tags.";
-        throw new Error(`Saved on the lead. CallRail did not take the tags. ${message}`);
+        // A CallRail miss must not skip the close. The lead tags are already saved.
+        console.error("CallRail tags were not updated", err instanceof Error ? err.message : err);
       }
     }
   }

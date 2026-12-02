@@ -1,4 +1,4 @@
-import { languageForCallerPhone, languageForCallrailId } from "@/lib/callrail";
+import { canonicalCallrailId, languageForCallerPhone, languageForCallrailId } from "@/lib/callrail";
 import { rememberPreferredLanguage } from "@/lib/preferred-language-fill";
 import { createSupabaseServiceClient } from "@/lib/supabase/service";
 
@@ -12,7 +12,7 @@ export async function POST(request: Request) {
     return new Response("unauthorized", { status: 401 });
   }
   const body = (await request.json().catch(() => null)) as { call_id?: unknown; phone?: unknown } | null;
-  const callId = typeof body?.call_id === "string" ? body.call_id.trim() : "";
+  const callId = canonicalCallrailId(typeof body?.call_id === "string" ? body.call_id : "") ?? "";
   const phone = typeof body?.phone === "string" ? body.phone : "";
   const validCall = /^CAL[0-9a-f]+$/i.test(callId);
   let language = validCall ? await languageForCallrailId(callId) : null;

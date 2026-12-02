@@ -1,5 +1,5 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { callrailCallId, callrailConfigured, languageForCallerPhone, languageForCallrailId } from "@/lib/callrail";
+import { callrailCallId, callrailConfigured, canonicalCallrailId, languageForCallerPhone, languageForCallrailId } from "@/lib/callrail";
 import {
   inferPreferredLanguage,
   type PreferredLanguage,
@@ -41,7 +41,7 @@ export async function rememberPreferredLanguage(
   input: { language: PreferredLanguage; phone?: string | null; callId?: string | null },
 ): Promise<boolean> {
   const digits = (input.phone ?? "").replace(/\D/g, "").slice(-10);
-  const callId = input.callId?.trim() ?? "";
+  const callId = canonicalCallrailId(input.callId) ?? "";
   if (digits.length < 10 && !callId) return false;
   const matchers = [
     callId ? `callrail_call_id.ilike.${callId}` : "",
@@ -91,7 +91,7 @@ export async function fillPreferredLanguages(supabase: SupabaseClient, leads: La
 
   for (const lead of needCallrail.slice(0, 40)) {
     if (lead.preferred_language === "en" || lead.preferred_language === "es") continue;
-    const callId = lead.callrail_call_id?.trim() || callrailCallId(lead.case_detail) || "";
+    const callId = canonicalCallrailId(lead.callrail_call_id) || callrailCallId(lead.case_detail) || "";
     let language = callId ? await languageForCallrailId(callId) : null;
     let foundCallId = callId;
     if (!language) {

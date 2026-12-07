@@ -1,8 +1,9 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { enrollFollowUp } from "./followup";
 import { leadSourceFromText, looksLikePersonName, slackMessageUrl } from "./leads";
-import { callrailCallId, languageForCallrailId } from "./callrail";
+import { callrailCallId, languageForCallrailId, marketingSourceForCallrailId } from "./callrail";
 import { inferPreferredLanguage, type PreferredLanguage } from "./preferred-language";
+import { findSourceOption } from "./source-options";
 import { isPlaceholderOwner } from "./talked-with";
 import { parseSlackLead, leadIsClosed, slackPostDisposition } from "./slack-lead";
 import { LEAD_CHANNEL_ID, readSlackEmail } from "./slack";
@@ -39,6 +40,14 @@ async function languageForSlackLead(
   const inferred = inferPreferredLanguage({ text, summary });
   if (inferred || !callId) return { language: inferred, callId };
   return { language: await languageForCallrailId(callId), callId };
+}
+
+async function marketingForSlackLead(text: string, callId: string | null) {
+  const fromText = leadSourceFromText(text);
+  const option = findSourceOption(fromText?.source ?? null);
+  if (option) return { source: option.source, type: option.type, category: option.category, callId };
+  if (!callId) return null;
+  return marketingSourceForCallrailId(callId);
 }
 
 function piece(value: unknown): string {
@@ -155,13 +164,6 @@ export async function captureSlackMessage(supabase: SupabaseClient, event: Slack
         patch.owner_name = parsed.handledBy;
       }
       if (!open.quo_link && parsed.quoLink) patch.quo_link = parsed.quoLink;
-      if (!open.lead_source) {
-        const found = leadSourceFromText(text);
-        if (found) {
-          patch.lead_source = found.source;
-          patch.source_type = found.type || null;
-        }
-      }
       if (parsed.tags.length) {
         const current = Array.isArray(open.callrail_tags) ? (open.callrail_tags as string[]) : [];
         patch.callrail_tags = [...new Set([...current, ...parsed.tags])];
@@ -171,6 +173,14 @@ export async function captureSlackMessage(supabase: SupabaseClient, event: Slack
         patch.preferred_language = spoken.language;
       }
       if (!open.callrail_call_id && spoken.callId) patch.callrail_call_id = spoken.callId;
+      if (!open.lead_source) {
+        const marketing = await marketingForSlackLead(text, spoken.callId);
+        if (marketing) {
+          patch.lead_source = marketing.source;
+          patch.source_type = marketing.type;
+          patch.source_category = marketing.category;
+        }
+      }
       if (Object.keys(patch).length) {
         await supabase.from("leads").update(patch).eq("id", open.id);
       }
@@ -184,9 +194,11 @@ export async function captureSlackMessage(supabase: SupabaseClient, event: Slack
     }
   }
 
-  const found = leadSourceFromText(text);
   const website = /website lead to contact|new case is submitted/i.test(text);
   const spoken = await languageForSlackLead(text, parsed.summary);
+  const marketing = website
+    ? { source: "Website", type: "Marketing", category: "Search" as const, callId: spoken.callId }
+    : await marketingForSlackLead(text, spoken.callId);
   const { data: created, error } = await supabase
     .from("leads")
     .insert({
@@ -195,9 +207,9 @@ export async function captureSlackMessage(supabase: SupabaseClient, event: Slack
       phone: parsed.phone,
       phone_e164: parsed.phoneE164,
       email: parsed.email,
-      lead_source: website ? "Website" : found?.source ?? null,
-      source_type: website ? "Marketing" : found?.type || null,
-      source_category: website ? "Search" : null,
+      lead_source: marketing?.source ?? null,
+      source_type: marketing?.type ?? null,
+      source_category: marketing?.category ?? null,
       source_channel: website || parsed.arrival === "form" ? "Web form" : "Call",
       lead_status: "New",
       kind: parsed.kind,

@@ -103,7 +103,7 @@ function screeningOptional(lead: CloseReadyLead, path: ClosePath): boolean {
   return false;
 }
 
-/** Consultation Yes needs an intake person. Consultation No cannot keep one. */
+/** Consultation Yes needs an intake person. Consultation No clears intake. Blank can keep an auto-filled name. */
 export function consultationIntakeError(
   consulted: "yes" | "no" | "" | null | undefined,
   intake: string | null | undefined,

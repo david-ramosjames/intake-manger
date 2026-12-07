@@ -637,12 +637,21 @@ export async function saveLeadDetails(formData: FormData) {
     patch.consultation_date = null;
   }
   const submittedIntake = formData.has("intake_by");
-  const nextIntake = submittedIntake ? (text(formData, "intake_by") ?? "") : (before.intake_by ?? "").trim();
   const nextConsulted = consulted === "yes" || consulted === "no" ? consulted : consultedChoice(before);
+  // Consultation No clears intake. Staff should not have to clear the name by hand.
+  let nextIntake =
+    nextConsulted === "no"
+      ? ""
+      : submittedIntake
+        ? (text(formData, "intake_by") ?? "")
+        : (before.intake_by ?? "").trim();
   const pairError = consultationIntakeError(nextConsulted, nextIntake);
   if (pairError) throw new Error(pairError);
   let intakeWrite: string | null | undefined;
-  if (submittedIntake && nextIntake !== (before.intake_by ?? "").trim()) {
+  if (nextConsulted === "no" && (before.intake_by ?? "").trim()) {
+    intakeWrite = null;
+    patch.intake_by = null;
+  } else if (submittedIntake && nextIntake !== (before.intake_by ?? "").trim()) {
     if (!nextIntake) {
       intakeWrite = null;
     } else {

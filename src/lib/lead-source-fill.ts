@@ -1,11 +1,13 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { attachCallrailSources } from "@/lib/callrail";
-import { canonicalLeadSource, isSourceType, leadSourceFromText } from "@/lib/leads";
+import { isSourceType, leadSourceFromText } from "@/lib/leads";
+import { findSourceOption, isSourceCategory, resolveCallrailSource, type SourceCategory } from "@/lib/source-options";
 
 type SourceLead = {
   id: string;
   lead_source: string | null;
   source_type: string | null;
+  source_category?: string | null;
   summary?: string | null;
   case_detail?: string | null;
   source_note?: string | null;
@@ -14,23 +16,50 @@ type SourceLead = {
   callrail_call_id?: string | null;
 };
 
+type SourcePatch = {
+  source: string;
+  type: string | null;
+  category: SourceCategory | null;
+};
+
 /** Keep a staff-chosen type. Otherwise use the type that belongs to the source. */
 function chosenType(lead: SourceLead, inferred: string): string | null {
   if (isSourceType(lead.source_type) && lead.source_type !== "Unknown") return lead.source_type;
   return inferred || null;
 }
 
-async function saveSource(
-  supabase: SupabaseClient,
-  lead: SourceLead,
-  source: string,
-  type: string | null,
-): Promise<boolean> {
-  if (lead.lead_source === source && lead.source_type === type) return false;
-  const { error } = await supabase.from("leads").update({ lead_source: source, source_type: type }).eq("id", lead.id);
+function patchFromKnown(raw: string | null | undefined, lead: SourceLead): SourcePatch | null {
+  const option = findSourceOption(raw);
+  if (!option) return null;
+  return {
+    source: option.source,
+    type: chosenType(lead, option.type),
+    category: isSourceCategory(lead.source_category) ? (lead.source_category as SourceCategory) : option.category,
+  };
+}
+
+async function saveSource(supabase: SupabaseClient, lead: SourceLead, patch: SourcePatch): Promise<boolean> {
+  const nextType = patch.type;
+  const nextCategory = patch.category;
+  if (
+    lead.lead_source === patch.source &&
+    lead.source_type === nextType &&
+    (lead.source_category ?? null) === (nextCategory ?? null)
+  ) {
+    return false;
+  }
+  const { error } = await supabase
+    .from("leads")
+    .update({
+      lead_source: patch.source,
+      source_type: nextType,
+      ...(nextCategory ? { source_category: nextCategory } : {}),
+    })
+    .eq("id", lead.id);
   if (error) return false;
-  lead.lead_source = source;
-  lead.source_type = type;
+  lead.lead_source = patch.source;
+  lead.source_type = nextType;
+  if (nextCategory) lead.source_category = nextCategory;
   return true;
 }
 
@@ -39,18 +68,19 @@ export async function fillLeadSources(supabase: SupabaseClient, leads: SourceLea
   const needText: SourceLead[] = [];
   let filled = 0;
   for (const lead of leads) {
-    const current = canonicalLeadSource(lead.lead_source);
-    if (current.source) {
-      // Normalize a known source and fill a blank source type. Do not overwrite a staff type.
-      if (await saveSource(supabase, lead, current.source, chosenType(lead, current.type))) filled += 1;
+    const current = patchFromKnown(lead.lead_source, lead);
+    if (current?.source) {
+      // Normalize a known source and fill blank type/category. Do not overwrite a staff type.
+      if (await saveSource(supabase, lead, current)) filled += 1;
       continue;
     }
     const local = leadSourceFromText([lead.summary, lead.case_detail, lead.source_note].filter(Boolean).join("\n"));
-    if (local?.source) {
-      if (await saveSource(supabase, lead, local.source, chosenType(lead, local.type))) filled += 1;
+    const fromText = patchFromKnown(local?.source ?? null, lead);
+    if (fromText?.source) {
+      if (await saveSource(supabase, lead, fromText)) filled += 1;
       continue;
     }
-    needText.push(lead);
+    if (!lead.lead_source?.trim()) needText.push(lead);
   }
   const lookup = needText.slice(0, 80);
   if (lookup.length) {
@@ -81,36 +111,54 @@ export async function fillLeadSources(supabase: SupabaseClient, leads: SourceLea
     }
     for (const lead of lookup) {
       const found = leadSourceFromText((textByLead.get(lead.id) ?? []).join("\n"));
-      if (!found?.source) continue;
-      if (await saveSource(supabase, lead, found.source, chosenType(lead, found.type))) filled += 1;
+      const fromText = patchFromKnown(found?.source ?? null, lead);
+      if (!fromText?.source) continue;
+      if (await saveSource(supabase, lead, fromText)) filled += 1;
     }
   }
 
-  const stillBlank = leads.filter((lead) => !lead.lead_source?.trim());
-  if (stillBlank.length) {
+  const stillNeedCallrail = leads.filter(
+    (lead) =>
+      (!lead.lead_source?.trim() || !lead.source_type || !lead.source_category) &&
+      (Boolean(lead.callrail_call_id?.trim()) || /callrail\.com/i.test(lead.case_detail ?? "")),
+  );
+  if (stillNeedCallrail.length) {
     filled += await attachCallrailSources(
-      stillBlank.map((lead) => ({
+      stillNeedCallrail.map((lead) => ({
         id: lead.id,
         lead_source: lead.lead_source,
+        source_type: lead.source_type,
+        source_category: lead.source_category ?? null,
         lead_date: lead.lead_date ?? null,
         created_at: lead.created_at ?? new Date().toISOString(),
         case_detail: lead.case_detail ?? null,
         callrail_call_id: lead.callrail_call_id ?? null,
       })),
-      async (id, source, type) => {
-        const lead = stillBlank.find((row) => row.id === id);
+      async (id, source, type, category, callId) => {
+        const lead = stillNeedCallrail.find((row) => row.id === id);
         if (!lead) return;
-        await saveSource(supabase, lead, source, chosenType(lead, type || ""));
+        const option = resolveCallrailSource(source);
+        await saveSource(supabase, lead, {
+          source: option?.source ?? source,
+          type: chosenType(lead, option?.type || type || "Marketing"),
+          category: isSourceCategory(lead.source_category)
+            ? (lead.source_category as SourceCategory)
+            : option?.category ?? (isSourceCategory(category) ? category : null),
+        });
+        if (callId && !lead.callrail_call_id) {
+          const { error } = await supabase.from("leads").update({ callrail_call_id: callId }).eq("id", id).is("callrail_call_id", null);
+          if (!error) lead.callrail_call_id = callId;
+        }
       },
     );
   }
   return filled;
 }
 
-/** Look through recent leads that still have no source, or a source with no type. */
+/** Look through recent leads that still have no source, or a source with no type/category. */
 export async function fillOutstandingLeadSources(supabase: SupabaseClient): Promise<number> {
-  const columns = "id, lead_source, source_type, summary, case_detail, source_note, lead_date, created_at, callrail_call_id";
-  const [{ data: blank }, { data: messy }, { data: typeless }, { data: callrail }] = await Promise.all([
+  const columns = "id, lead_source, source_type, source_category, summary, case_detail, source_note, lead_date, created_at, callrail_call_id";
+  const [{ data: blank }, { data: messy }, { data: typeless }, { data: uncategorized }, { data: callrail }] = await Promise.all([
     supabase.from("leads").select(columns).eq("test", false).is("lead_source", null).order("lead_date", { ascending: false, nullsFirst: false }).limit(80),
     supabase.from("leads").select(columns).eq("test", false).ilike("lead_source", "%/%").limit(40),
     supabase
@@ -125,16 +173,25 @@ export async function fillOutstandingLeadSources(supabase: SupabaseClient): Prom
       .from("leads")
       .select(columns)
       .eq("test", false)
-      .is("lead_source", null)
+      .not("lead_source", "is", null)
+      .is("source_category", null)
+      .order("lead_date", { ascending: false, nullsFirst: false })
+      .limit(80),
+    supabase
+      .from("leads")
+      .select(columns)
+      .eq("test", false)
+      .or("lead_source.is.null,source_type.is.null,source_category.is.null")
       .or("callrail_call_id.not.is.null,case_detail.ilike.%callrail.com%")
       .order("lead_date", { ascending: false, nullsFirst: false })
-      .limit(40),
+      .limit(60),
   ]);
   const seen = new Set<string>();
   const leads = [
     ...((blank ?? []) as SourceLead[]),
     ...((messy ?? []) as SourceLead[]),
     ...((typeless ?? []) as SourceLead[]),
+    ...((uncategorized ?? []) as SourceLead[]),
     ...((callrail ?? []) as SourceLead[]),
   ].filter((lead) => {
     if (seen.has(lead.id)) return false;

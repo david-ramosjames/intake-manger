@@ -1,4 +1,4 @@
-import { canonicalLeadSource } from "@/lib/leads";
+import { resolveCallrailSource } from "@/lib/source-options";
 import { languageFromCallrailCall, languageFromPageViews, type PreferredLanguage } from "@/lib/preferred-language";
 
 export function callrailConfigured(): boolean {
@@ -138,6 +138,18 @@ export async function languageForCallrailId(callId: string): Promise<PreferredLa
   return languageFromPageViews(await fetchCallrailPageViews(meta?.id || id));
 }
 
+/** Marketing source fields from one CallRail call. */
+export async function marketingSourceForCallrailId(
+  callId: string,
+): Promise<{ source: string; type: string; category: string; callId: string } | null> {
+  const id = canonicalCallrailId(callId);
+  if (!id) return null;
+  const meta = await fetchCallrailCall(id);
+  const option = resolveCallrailSource(meta?.source);
+  if (!option) return null;
+  return { source: option.source, type: option.type, category: option.category, callId: id };
+}
+
 function isoDate(offsetDays: number): string {
   const date = new Date();
   date.setUTCDate(date.getUTCDate() + offsetDays);
@@ -219,47 +231,56 @@ export async function fetchCallrailSources(startDate: string, endDate: string): 
 export async function attachCallrailSources<T extends {
   id: string;
   lead_source: string | null;
+  source_type?: string | null;
+  source_category?: string | null;
   lead_date: string | null;
   created_at: string;
   case_detail: string | null;
   callrail_call_id?: string | null;
 }>(
   leads: T[],
-  save: (id: string, source: string, type: string | null) => Promise<void>,
+  save: (id: string, source: string, type: string | null, category: string | null, callId: string | null) => Promise<void>,
 ): Promise<number> {
   if (!callrailConfigured()) return 0;
   const missing = leads.filter(
     (lead) =>
-      !lead.lead_source?.trim() &&
+      (!lead.lead_source?.trim() || !lead.source_type || !lead.source_category) &&
       (Boolean(lead.callrail_call_id?.trim()) || /callrail\.com/i.test(lead.case_detail ?? "")),
   );
   if (!missing.length) return 0;
   const dates = missing.map((lead) => (lead.lead_date ?? lead.created_at).slice(0, 10)).sort();
+  const start = new Date(`${dates[0]}T00:00:00Z`);
+  start.setUTCDate(start.getUTCDate() - 1);
   const end = new Date(`${dates[dates.length - 1]}T00:00:00Z`);
-  end.setUTCDate(end.getUTCDate() + 1);
-  let sources: Map<string, string>;
+  end.setUTCDate(end.getUTCDate() + 2);
+  let sources = new Map<string, string>();
   try {
-    sources = await fetchCallrailSources(dates[0], end.toISOString().slice(0, 10));
+    sources = await fetchCallrailSources(start.toISOString().slice(0, 10), end.toISOString().slice(0, 10));
   } catch {
-    return 0;
+    sources = new Map();
   }
   let filled = 0;
-  await Promise.all(
-    missing.map(async (lead) => {
-      const callId = canonicalCallrailId(lead.callrail_call_id?.trim() || callrailCallId(lead.case_detail) || "") ?? "";
-      const raw = callId ? sources.get(callId) : null;
-      if (!raw) return;
-      const canonical = canonicalLeadSource(raw);
-      if (!canonical.source) return;
-      try {
-        await save(lead.id, canonical.source, canonical.type || null);
-        lead.lead_source = canonical.source;
-        filled += 1;
-      } catch {
-        // Keep going. A later pass can retry this CallRail source.
-      }
-    }),
-  );
+  for (const lead of missing) {
+    const callId = canonicalCallrailId(lead.callrail_call_id?.trim() || callrailCallId(lead.case_detail) || "") ?? "";
+    let raw = callId ? sources.get(callId) ?? null : null;
+    if (!raw && callId) {
+      const meta = await fetchCallrailCall(callId);
+      raw = meta?.source ?? null;
+    }
+    if (!raw) continue;
+    const option = resolveCallrailSource(raw);
+    if (!option) continue;
+    try {
+      await save(lead.id, option.source, option.type, option.category, callId || null);
+      lead.lead_source = option.source;
+      lead.source_type = option.type;
+      lead.source_category = option.category;
+      if (callId && !lead.callrail_call_id) lead.callrail_call_id = callId;
+      filled += 1;
+    } catch {
+      // Keep going. A later pass can retry this CallRail source.
+    }
+  }
   return filled;
 }
 

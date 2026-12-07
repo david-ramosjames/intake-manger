@@ -163,17 +163,61 @@ export function getSourcesForCategory(
 
 const STORED_SOURCE_ALIASES: Record<string, string> = {
   bing: "Bing / Microsoft Ads",
+  "bing ads": "Bing / Microsoft Ads",
   "microsoft ads": "Bing / Microsoft Ads",
-  tiktok: "Tiktok",
-  "tik tok": "Tiktok",
-  youtube: "Youtube",
-  whatsapp: "Whatsapp",
-  "walk-in": "Walk in",
-  "walk in": "Walk in",
+  "microsoft advertising": "Bing / Microsoft Ads",
+  google: "Google",
+  "google ads": "Google",
+  "google adwords": "Google",
+  "google paid": "Google",
+  "google paid search": "Google",
+  "google organic": "Google",
+  "google search": "Google",
+  "google lsa": "Local Services",
+  "local services": "Local Services",
+  "local service ads": "Local Services",
+  "local services ads": "Local Services",
+  "google local services": "Local Services",
+  lsa: "Local Services",
   gmb: "Google My Business",
   "google my business": "Google My Business",
+  "google business profile": "Google My Business",
+  "apple maps": "Apple Maps",
+  "google maps": "Google Maps",
+  maps: "Google Maps",
+  facebook: "Facebook",
+  "facebook ads": "Facebook",
+  "fb ads": "Facebook",
+  instagram: "Instagram",
+  "instagram ads": "Instagram",
+  "ig ads": "Instagram",
+  tiktok: "Tiktok",
+  "tik tok": "Tiktok",
+  "tiktok ads": "Tiktok",
+  youtube: "Youtube",
+  "youtube ads": "Youtube",
+  whatsapp: "Whatsapp",
+  chatgpt: "ChatGPT",
+  "chat gpt": "ChatGPT",
+  "callrail": "Call",
+  call: "Call",
+  direct: "Call",
+  website: "Website",
+  "website pool": "Website",
+  "walk-in": "Walk in",
+  "walk in": "Walk in",
   linkedin: "Linkedin",
   "meta form": "Meta Form",
+  "meta ads": "Meta Form",
+  meta: "Meta Form",
+  yelp: "Yelp",
+  avvo: "Avvo",
+  justia: "Justia",
+  "super lawyers": "Super Lawyers",
+  nextdoor: "Nextdoor",
+  reddit: "Reddit",
+  radio: "Radio",
+  tv: "TV",
   "word of mouth": "Word of Mouth (Unknown)",
   "family member": "Family Member",
   family: "Family Member",
@@ -194,7 +238,22 @@ export function findSourceOption(source: string | null | undefined): SourceOptio
     const name = option.source.toLowerCase();
     return name.startsWith(`${key} `) || name.startsWith(`${key}/`);
   });
-  return prefixed.length === 1 ? prefixed[0] : null;
+  if (prefixed.length === 1) return prefixed[0];
+  // CallRail often returns "Google Organic" / "Bing Ads" / "Facebook Ads".
+  const contained = SOURCE_OPTIONS.filter((option) => {
+    const name = option.source.toLowerCase();
+    return key.includes(name) || name.includes(key);
+  });
+  if (contained.length === 1) return contained[0];
+  const marketingHit = contained.filter((option) => option.type === "Marketing");
+  return marketingHit.length === 1 ? marketingHit[0] : null;
+}
+
+/** CallRail source → dropdown source, Marketing type, and category. */
+export function resolveCallrailSource(raw: string | null | undefined): SourceOption | null {
+  const option = findSourceOption(raw);
+  if (!option || option.type !== "Marketing") return null;
+  return option;
 }
 
 /** Keep a picked dropdown source. The older short names, like Bing, map back onto that list. */

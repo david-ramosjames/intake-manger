@@ -1180,6 +1180,7 @@ function LeadFacts({
   intakeBy,
   preferredLanguage,
   onPreferredLanguage,
+  onIntakeChange,
 }: {
   row: QueueRow;
   admin: boolean;
@@ -1192,6 +1193,7 @@ function LeadFacts({
   intakeBy?: string | null;
   preferredLanguage: "en" | "es" | null;
   onPreferredLanguage: (next: "en" | "es" | null) => void;
+  onIntakeChange?: (name: string | null) => void;
 }) {
   const notify = useContext(DrawerNoticeContext);
   const setConsultChoice = useContext(SetConsultChoiceContext);
@@ -1293,7 +1295,7 @@ function LeadFacts({
       consultation: consultedValue === "yes" ? "staff" : consultedValue === "no" ? "no" : null,
       consultation_date: consultDateValue,
       screen_by: screenBy ?? row.screenBy,
-      intake_by: intakeBy ?? row.intakeBy,
+      intake_by: consultedValue === "no" ? null : (intakeBy ?? row.intakeBy),
       age_days: row.age,
       closing_as: closingAs ?? null,
     };
@@ -1319,6 +1321,9 @@ function LeadFacts({
   }
 
   const notALead = Boolean(notLeadReason);
+  // Auto-fill can leave an intake name before Consultation is marked. Only No clears it.
+  const intakeForConsult = consultedValue === "no" ? null : (intakeBy ?? null);
+
   function gap() {
     return detailGap({
       notALead,
@@ -1328,7 +1333,7 @@ function LeadFacts({
       desired: desiredValue,
       size: sizeValue,
       decline: declineValue,
-      intake: intakeBy ?? null,
+      intake: intakeForConsult,
       signedChoice,
       signedDate,
       lostChoice: lostValue,
@@ -1340,9 +1345,9 @@ function LeadFacts({
   function exitGap() {
     if (notALead) return null;
     if (dirty.consult && consultedValue === "yes" && !consultDateValue) return "Enter the consultation date before saving or closing.";
-    const pairChanged = consultedValue !== row.consulted || (intakeBy ?? "") !== (row.intakeBy ?? "");
+    const pairChanged = consultedValue !== row.consulted || (intakeForConsult ?? "") !== (row.intakeBy ?? "");
     if (pairChanged) {
-      const intakeMessage = consultationIntakeError(consultedValue, intakeBy);
+      const intakeMessage = consultationIntakeError(consultedValue, intakeForConsult);
       if (intakeMessage) return intakeMessage;
     }
     if (dirty.desired && desiredValue === "yes" && !sizeValue) return "Choose a size before saving or closing.";
@@ -1579,7 +1584,7 @@ function LeadFacts({
             </FieldLabel>
           </PanelSection>
           <input type="hidden" name="consulted" value={consultedValue} />
-          <input type="hidden" name="intake_by" value={intakeBy ?? ""} />
+          <input type="hidden" name="intake_by" value={consultedValue === "no" ? "" : (intakeBy ?? "")} />
           {admin ? <input type="hidden" name="signed_decision" value={signedChoice} /> : null}
           <PanelSection title="Marketing" invalid={fieldMissing("source_type") || fieldMissing("source_category") || fieldMissing("lead_source")}>
             <FieldLabel label="Source type" fieldKey="source_type" invalid={fieldMissing("source_type")}>
@@ -1705,7 +1710,10 @@ function LeadFacts({
                       onChange={(value) => {
                         mark("consult");
                         setConsulted(value);
-                        if (value === "no") setConsultDate("");
+                        if (value === "no") {
+                          setConsultDate("");
+                          onIntakeChange?.(null);
+                        }
                         setMissingGaps((gaps) => gaps.filter((gap) => gapFieldKey(gap) !== "consultation"));
                       }}
                     />
@@ -2555,6 +2563,8 @@ function HandlerSelect({
   staff,
   onPicked,
   onGate,
+  locked = false,
+  lockTitle,
 }: {
   leadId: string;
   role: "screen" | "intake";
@@ -2562,6 +2572,8 @@ function HandlerSelect({
   staff: string[];
   onPicked?: (name: string | null) => void;
   onGate?: (next: string | null) => "save" | "hold" | "stop";
+  locked?: boolean;
+  lockTitle?: string;
 }) {
   const notify = useContext(DrawerNoticeContext);
   const router = useRouter();
@@ -2573,12 +2585,12 @@ function HandlerSelect({
   const selected = current.trim();
   const names = selected && !staff.includes(selected) ? [selected, ...staff] : staff;
   return (
-    <label className="inline-flex items-center gap-1" data-gap-field={role}>
+    <label className="inline-flex items-center gap-1" data-gap-field={role} title={locked ? lockTitle : undefined}>
       <span className={role === "screen" ? "text-emerald-700" : "text-sky-700"}>{role === "screen" ? "Screening" : "Intake"}</span>
       <select
         aria-label={role === "screen" ? "Who screened" : "Who did the intake"}
         value={selected}
-        disabled={pending}
+        disabled={pending || locked}
         onChange={(event) => {
           const next = event.target.value;
           const gate = onGate?.(next || null) ?? "save";
@@ -2714,10 +2726,16 @@ export function LeadDrawer({
             <HandlerSelect
               leadId={row.id}
               role="intake"
-              value={intakeBy}
+              value={consultChoice === "no" ? null : intakeBy}
               staff={staff}
+              locked={consultChoice === "no"}
+              lockTitle="Consultation No clears the intake person."
               onPicked={(name) => setPickedHandlers({ leadId: row.id, screen: screenBy, intake: name })}
               onGate={(next) => {
+                if (consultChoice !== "yes" && next) {
+                  setNotice({ tone: "error", text: "Choose Consultation Yes before assigning an intake person." });
+                  return "stop";
+                }
                 const message = consultationIntakeError(consultChoice, next);
                 if (message) {
                   setNotice({ tone: "error", text: message });
@@ -2797,6 +2815,7 @@ export function LeadDrawer({
           intakeBy={intakeBy}
           preferredLanguage={language}
           onPreferredLanguage={setLanguage}
+          onIntakeChange={(name) => setPickedHandlers({ leadId: row.id, screen: screenBy, intake: name })}
         />
       </div>
       {tab === "activity" ? <ActivityThread touches={touches} row={row} staff={staff} /> : null}

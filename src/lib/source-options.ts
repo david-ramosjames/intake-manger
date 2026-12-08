@@ -161,6 +161,37 @@ export function getSourcesForCategory(
     .sort();
 }
 
+/** Select value for a typed incoming Law Office firm that is not on the fixed list. */
+export const OTHER_LAW_FIRM = "__other_law_firm__";
+
+export function allowsOtherLawFirm(
+  type: SourceType | "" | null | undefined,
+  category: SourceCategory | "" | null | undefined,
+): boolean {
+  return type === "Referral" && category === "Law Office";
+}
+
+/** Fixed Law Office names plus Other, for the incoming-referral dropdown. */
+export function getLeadSourceChoices(
+  type: SourceType | "" | null | undefined,
+  category: SourceCategory | "" | null | undefined,
+): string[] {
+  if (!type || !category) return [];
+  const sources = getSourcesForCategory(type, category);
+  if (!allowsOtherLawFirm(type, category)) return sources;
+  return [...sources, OTHER_LAW_FIRM];
+}
+
+export function isListedLeadSource(
+  type: SourceType | "" | null | undefined,
+  category: SourceCategory | "" | null | undefined,
+  source: string | null | undefined,
+): boolean {
+  const name = (source ?? "").trim();
+  if (!name || !type || !category) return false;
+  return getSourcesForCategory(type, category).includes(name);
+}
+
 const STORED_SOURCE_ALIASES: Record<string, string> = {
   bing: "Bing / Microsoft Ads",
   "bing ads": "Bing / Microsoft Ads",

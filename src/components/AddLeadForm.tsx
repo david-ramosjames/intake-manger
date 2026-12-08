@@ -9,7 +9,15 @@ function realLeadEmail(value: string): string | null {
   if (!email || email === EMAIL_NOT_AVAILABLE || !email.includes("@")) return null;
   return email;
 }
-import { getCategoriesForType, getSourcesForCategory, isSourceCategory, type SourceCategory, type SourceType } from "@/lib/source-options";
+import {
+  OTHER_LAW_FIRM,
+  allowsOtherLawFirm,
+  getCategoriesForType,
+  getLeadSourceChoices,
+  isSourceCategory,
+  type SourceCategory,
+  type SourceType,
+} from "@/lib/source-options";
 import { DECLINE_TAGS, SIZE_TAGS } from "@/lib/tags";
 import { buttonPrimary } from "@/lib/ui";
 
@@ -99,6 +107,7 @@ export function AddLeadForm({
   const [sourceType, setSourceType] = useState<SourceType | "">("");
   const [sourceCategory, setSourceCategory] = useState<SourceCategory | "">("");
   const [leadSource, setLeadSource] = useState("");
+  const [otherLawFirm, setOtherLawFirm] = useState(false);
   const [caseType, setCaseType] = useState("");
   const [consulted, setConsulted] = useState<"" | "yes" | "no">("");
   const [qualified, setQualified] = useState<"" | "yes" | "no">("");
@@ -137,9 +146,13 @@ export function AddLeadForm({
         data.set("phone", noPhone ? "" : phone.trim());
         data.set("email", noPhone ? contactEmail ?? "" : standardLeadEmail(email) ?? "");
         if (noPhone) data.set("no_phone", "1");
+        if (otherLawFirm && !leadSource.trim()) {
+          setError("Type the law firm name.");
+          return;
+        }
         data.set("source_type", sourceType);
         data.set("source_category", sourceCategory);
-        data.set("lead_source", leadSource);
+        data.set("lead_source", leadSource.trim());
         data.set("case_type", caseType);
         data.set("consulted", consultedValue);
         data.set("qualified_decision", qualifiedValue);
@@ -255,6 +268,7 @@ export function AddLeadForm({
               setSourceType(next);
               setSourceCategory("");
               setLeadSource("");
+              setOtherLawFirm(false);
             }}
             className={fieldClass}
           >
@@ -272,6 +286,7 @@ export function AddLeadForm({
               const next = isSourceCategory(event.target.value) ? event.target.value : "";
               setSourceCategory(next);
               setLeadSource("");
+              setOtherLawFirm(false);
             }}
             className={fieldClass}
           >
@@ -282,12 +297,39 @@ export function AddLeadForm({
           </select>
         </Label>
         <Label label="Lead source" wide>
-          <select value={leadSource} disabled={!sourceCategory} onChange={(event) => setLeadSource(event.target.value)} className={fieldClass}>
+          <select
+            value={otherLawFirm ? OTHER_LAW_FIRM : leadSource}
+            disabled={!sourceCategory}
+            onChange={(event) => {
+              const next = event.target.value;
+              if (next === OTHER_LAW_FIRM) {
+                setOtherLawFirm(true);
+                setLeadSource("");
+              } else {
+                setOtherLawFirm(false);
+                setLeadSource(next);
+              }
+            }}
+            className={fieldClass}
+          >
             <option value="">{sourceCategory ? "Not set" : "Pick category first"}</option>
-            {sourceType && sourceCategory ? getSourcesForCategory(sourceType, sourceCategory).map((item) => (
-              <option key={item} value={item}>{item}</option>
-            )) : null}
+            {sourceType && sourceCategory
+              ? getLeadSourceChoices(sourceType, sourceCategory).map((item) => (
+                  <option key={item} value={item}>
+                    {item === OTHER_LAW_FIRM ? "Other" : item}
+                  </option>
+                ))
+              : null}
           </select>
+          {otherLawFirm && allowsOtherLawFirm(sourceType, sourceCategory) ? (
+            <input
+              value={leadSource}
+              autoComplete="off"
+              placeholder="Type the law firm name"
+              onChange={(event) => setLeadSource(event.target.value)}
+              className={`mt-2 ${fieldClass}`}
+            />
+          ) : null}
         </Label>
         <Label label="Case type" wide>
           <select

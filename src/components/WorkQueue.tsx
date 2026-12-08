@@ -10,7 +10,18 @@ import { DATA_ERROR_CLASS, DATA_ERROR_TAG, EXCLUDED_CALLER_CLASSES, NON_LEAD_TAG
 import { SIZE_TAGS, declineOptions, selectedDecline, selectedOne } from "@/lib/tags";
 import type { LeadEntry } from "@/lib/lead-entry";
 import { canonicalLeadSource, caseTypeChoices, emailIsUnavailable, EMAIL_NOT_AVAILABLE, isSourceType, leadSourceFromText, nameIsUnavailable, officialCaseType, PI_CASE_TYPES, SOURCE_TYPE_OPTIONS, standardLeadEmail } from "@/lib/leads";
-import { findSourceOption, getCategoriesForType, getSourcesForCategory, isSourceCategory, type SourceCategory, type SourceType } from "@/lib/source-options";
+import {
+  OTHER_LAW_FIRM,
+  allowsOtherLawFirm,
+  findSourceOption,
+  getCategoriesForType,
+  getLeadSourceChoices,
+  getSourcesForCategory,
+  isListedLeadSource,
+  isSourceCategory,
+  type SourceCategory,
+  type SourceType,
+} from "@/lib/source-options";
 import { closeGaps, consultationIntakeError, gapsFromCloseMessage, lostCloseMessage, referralCloseMessage, type ClosePath } from "@/lib/close-ready";
 import { callJobHeaderClass, callJobLabel } from "@/lib/call-grade";
 import { LOST_LEAD_REASONS, isLostLeadReason, type LostLeadReason } from "@/lib/funnel";
@@ -1153,6 +1164,11 @@ function marketingFromRow(row: { sourceType: string; sourceCategory?: string; le
       if (!source && category === guessedMatch.category) source = guessedMatch.source;
     }
   }
+  // Typed Law Office firm from Other — keep the stored name even though it is not on the list.
+  const stored = (row.leadSource ?? "").trim();
+  if (!source && stored && allowsOtherLawFirm(type, category) && !isListedLeadSource(type, category, stored)) {
+    source = stored;
+  }
   return { type, category, source };
 }
 
@@ -1212,6 +1228,14 @@ function LeadFacts({
   const [sourceType, setSourceType] = useState(() => marketingFromRow(row).type);
   const [sourceCategory, setSourceCategory] = useState(() => marketingFromRow(row).category);
   const [leadSource, setLeadSource] = useState(() => marketingFromRow(row).source);
+  const [otherLawFirm, setOtherLawFirm] = useState(() => {
+    const marketing = marketingFromRow(row);
+    return (
+      allowsOtherLawFirm(marketing.type, marketing.category) &&
+      Boolean(marketing.source) &&
+      !isListedLeadSource(marketing.type, marketing.category, marketing.source)
+    );
+  });
   const [caseType, setCaseType] = useState(() => shownCaseType(row.caseType));
   const [email, setEmail] = useState(() => standardLeadEmail(row.email) ?? "");
   const [contactName, setContactName] = useState(() => contactNameFromRow(row));
@@ -1344,6 +1368,7 @@ function LeadFacts({
 
   function exitGap() {
     if (notALead) return null;
+    if (otherLawFirm && !leadSource.trim()) return "Type the law firm name.";
     if (dirty.consult && consultedValue === "yes" && !consultDateValue) return "Enter the consultation date before saving or closing.";
     const pairChanged = consultedValue !== row.consulted || (intakeForConsult ?? "") !== (row.intakeBy ?? "");
     if (pairChanged) {
@@ -1600,7 +1625,9 @@ function LeadFacts({
                   const category = next && isSourceCategory(sourceCategory) && getCategoriesForType(next).includes(sourceCategory) ? sourceCategory : "";
                   setSourceType(next);
                   setSourceCategory(category);
-                  setLeadSource(next && category && getSourcesForCategory(next, category).includes(leadSource) ? leadSource : "");
+                  const keep = next && category && getSourcesForCategory(next, category).includes(leadSource) ? leadSource : "";
+                  setLeadSource(keep);
+                  setOtherLawFirm(false);
                   setMissingGaps((gaps) => gaps.filter((gap) => gapFieldKey(gap) !== "source_type"));
                 }}
                 className={fieldClass(false, fieldMissing("source_type"))}
@@ -1622,7 +1649,9 @@ function LeadFacts({
                 onChange={(event) => {
                   const next = isSourceCategory(event.target.value) ? event.target.value : "";
                   setSourceCategory(next);
-                  setLeadSource(sourceType && next && getSourcesForCategory(sourceType, next).includes(leadSource) ? leadSource : "");
+                  const keep = sourceType && next && getSourcesForCategory(sourceType, next).includes(leadSource) ? leadSource : "";
+                  setLeadSource(keep);
+                  setOtherLawFirm(false);
                   setMissingGaps((gaps) => gaps.filter((gap) => gapFieldKey(gap) !== "source_category"));
                 }}
                 className={fieldClass(!sourceType, fieldMissing("source_category"))}
@@ -1640,24 +1669,43 @@ function LeadFacts({
             <FieldLabel label="Lead source" className="col-span-2" fieldKey="lead_source" invalid={fieldMissing("lead_source")}>
               <input type="hidden" name="lead_source" value={leadSource} />
               <select
-                value={leadSource}
+                value={otherLawFirm ? OTHER_LAW_FIRM : leadSource}
                 autoComplete="off"
                 disabled={!sourceCategory}
                 onChange={(event) => {
-                  setLeadSource(event.target.value);
+                  const next = event.target.value;
+                  if (next === OTHER_LAW_FIRM) {
+                    setOtherLawFirm(true);
+                    setLeadSource("");
+                  } else {
+                    setOtherLawFirm(false);
+                    setLeadSource(next);
+                  }
                   setMissingGaps((gaps) => gaps.filter((gap) => gapFieldKey(gap) !== "lead_source"));
                 }}
-                className={fieldClass(!sourceCategory, fieldMissing("lead_source"))}
+                className={fieldClass(!sourceCategory, fieldMissing("lead_source") && !otherLawFirm)}
               >
                 <option value="">{sourceCategory ? "Not set" : "Pick category first"}</option>
                 {sourceType && sourceCategory
-                  ? getSourcesForCategory(sourceType, sourceCategory).map((item) => (
+                  ? getLeadSourceChoices(sourceType, sourceCategory).map((item) => (
                       <option key={item} value={item}>
-                        {item}
+                        {item === OTHER_LAW_FIRM ? "Other" : item}
                       </option>
                     ))
                   : null}
               </select>
+              {otherLawFirm ? (
+                <input
+                  value={leadSource}
+                  autoComplete="off"
+                  placeholder="Type the law firm name"
+                  onChange={(event) => {
+                    setLeadSource(event.target.value);
+                    setMissingGaps((gaps) => gaps.filter((gap) => gapFieldKey(gap) !== "lead_source"));
+                  }}
+                  className={`mt-2 ${fieldClass(false, fieldMissing("lead_source"))}`}
+                />
+              ) : null}
             </FieldLabel>
           </PanelSection>
           <PanelSection title={fieldMissing("case_type") ? "Case type · needed" : "Case type"} invalid={fieldMissing("case_type")}>

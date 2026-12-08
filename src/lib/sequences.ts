@@ -101,6 +101,8 @@ export type WorkHours = {
   saturdayEnd: number | null;
   sundayStart: number | null;
   sundayEnd: number | null;
+  /** Staff name for Slack tags on open Sat/Sun callbacks. */
+  weekendCaller: string | null;
 };
 
 export const DEFAULT_WORK_HOURS: WorkHours = {
@@ -110,6 +112,7 @@ export const DEFAULT_WORK_HOURS: WorkHours = {
   saturdayEnd: null,
   sundayStart: null,
   sundayEnd: null,
+  weekendCaller: null,
 };
 
 type HourRow = {
@@ -120,6 +123,7 @@ type HourRow = {
   saturday_end: number | null;
   sunday_start: number | null;
   sunday_end: number | null;
+  weekend_caller?: string | null;
 };
 
 export function minutesToClock(minutes: number): string {
@@ -137,6 +141,7 @@ export function clockToMinutes(value: string): number | null {
 }
 
 function rowToHours(row: HourRow): WorkHours {
+  const weekendCaller = (row.weekend_caller ?? "").trim();
   return {
     weekdayStart: row.weekday_start,
     weekdayEnd: row.weekday_end,
@@ -144,21 +149,57 @@ function rowToHours(row: HourRow): WorkHours {
     saturdayEnd: row.saturday_end,
     sundayStart: row.sunday_start,
     sundayEnd: row.sunday_end,
+    weekendCaller: weekendCaller || null,
   };
 }
 
 export async function loadWorkHours(supabase: SupabaseClient): Promise<Record<CallSequenceId, WorkHours>> {
   const hours: Record<CallSequenceId, WorkHours> = {
-    want_to_sign: DEFAULT_WORK_HOURS,
-    first_talk: DEFAULT_WORK_HOURS,
-    more_info: DEFAULT_WORK_HOURS,
+    want_to_sign: { ...DEFAULT_WORK_HOURS },
+    first_talk: { ...DEFAULT_WORK_HOURS },
+    more_info: { ...DEFAULT_WORK_HOURS },
   };
-  const { data, error } = await supabase
+  let { data, error } = await supabase
     .from("sequence_hours")
-    .select("sequence, weekday_start, weekday_end, saturday_start, saturday_end, sunday_start, sunday_end");
+    .select("sequence, weekday_start, weekday_end, saturday_start, saturday_end, sunday_start, sunday_end, weekend_caller");
+  // Older DBs may not have weekend_caller until the migration runs.
+  if (error && /weekend_caller/i.test(error.message)) {
+    ({ data, error } = await supabase
+      .from("sequence_hours")
+      .select("sequence, weekday_start, weekday_end, saturday_start, saturday_end, sunday_start, sunday_end"));
+  }
   if (error || !data) return hours;
   for (const row of data as HourRow[]) {
     if (isCallSequence(row.sequence)) hours[row.sequence] = rowToHours(row);
   }
   return hours;
+}
+
+/** True when this due time is on an open Saturday or Sunday in Chicago. */
+export function isWeekendCallbackDue(dueAt: string | Date, hours: WorkHours = DEFAULT_WORK_HOURS): boolean {
+  const due = typeof dueAt === "string" ? new Date(dueAt) : dueAt;
+  if (Number.isNaN(due.getTime())) return false;
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone: "America/Chicago",
+    weekday: "short",
+  }).formatToParts(due);
+  const weekday = parts.find((part) => part.type === "weekday")?.value ?? "";
+  if (weekday === "Sat") return hours.saturdayStart != null && hours.saturdayEnd != null;
+  if (weekday === "Sun") return hours.sundayStart != null && hours.sundayEnd != null;
+  return false;
+}
+
+/** Weekend caller when the due lands on an open Sat/Sun; otherwise the weekday sticky owner. */
+export function callerForCallbackDue(
+  dueAt: string,
+  hours: WorkHours,
+  weekdayOwner: string | null | undefined,
+): string | null {
+  if (isWeekendCallbackDue(dueAt, hours)) {
+    const weekend = hours.weekendCaller?.trim();
+    if (weekend) return weekend;
+  }
+  const name = weekdayOwner?.trim() ?? "";
+  if (!name || /^outbound$/i.test(name)) return null;
+  return name;
 }

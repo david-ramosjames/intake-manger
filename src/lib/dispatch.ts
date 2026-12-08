@@ -1,6 +1,6 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { isWorkLead } from "./caller-class";
-import { leadSequenceId, loadWorkHours } from "./sequences";
+import { isWeekendCallbackDue, leadSequenceId, loadWorkHours, type CallSequenceId } from "./sequences";
 import { loadSlackSettings } from "./slack-settings";
 import { loadStaff } from "./identity";
 import { pullForwardStaleCallJobs } from "./followup";
@@ -211,7 +211,14 @@ export async function dispatchDue(supabase: SupabaseClient) {
         continue;
       }
       const topicChannel = slack.channelId || LEAD_CHANNEL_ID;
-      const mention = await resolveCallMention(job, lead, staff, slack.token, topicChannel);
+      const hours = hoursBySequence[sequence as CallSequenceId] ?? hoursBySequence.first_talk;
+      // Weekend dues tag the weekend caller from sequence options when that person is set.
+      const weekendTag =
+        isWeekendCallbackDue(job.due_at, hours) && hours.weekendCaller?.trim()
+          ? hours.weekendCaller.trim()
+          : null;
+      const taggedJob = weekendTag ? { ...job, assigned_name: weekendTag, mention: null } : job;
+      const mention = await resolveCallMention(taggedJob, lead, staff, slack.token, topicChannel);
       if (slack.posting && postThisLead) {
         const who = lead.lead_name?.trim() || "A lead";
         const phone = lead.phone || lead.phone_e164 || "";
@@ -232,6 +239,7 @@ export async function dispatchDue(supabase: SupabaseClient) {
         .update({
           notified_at: now,
           mention: mention || job.mention,
+          ...(weekendTag ? { assigned_name: weekendTag } : {}),
           detail: "Call is open. Waiting for a call in the call log.",
         })
         .eq("id", job.id);

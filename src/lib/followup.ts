@@ -4,7 +4,7 @@ import { DATA_ERROR_CLASS, EXCLUDED_CALLER_CLASSES, isWorkLead } from "./caller-
 import { isPlaceholderOwner } from "./talked-with";
 import { contractOutstanding } from "./desired";
 import { nameIsUnavailable, type LeadKind } from "./leads";
-import { DEFAULT_WORK_HOURS, isCallSequence, loadWorkHours, type CallSequenceId, type WorkHours } from "./sequences";
+import { callerForCallbackDue, DEFAULT_WORK_HOURS, isCallSequence, loadWorkHours, type CallSequenceId, type WorkHours } from "./sequences";
 import { chicagoLocalToIso, formatChicago, nextOpenCallInstant } from "./time";
 import { stopSmsFollowUp } from "./sms-followup";
 import { isPracticeTestPhone } from "./test-phone";
@@ -84,14 +84,9 @@ export function sequenceForLead(lead: LeadBits, manual: "post_consult" | "auto")
   return "first_talk";
 }
 
-function proposedCaller(
-  _sequence: CallSequenceId,
-  _position: number,
-  owner: string | null | undefined,
-  _consultation: boolean,
-): string | null {
+function weekdayCaller(owner: string | null | undefined): string | null {
   const name = owner?.trim() ?? "";
-  // Sticky Slack tag / talked-with person — use for every later reminder on this lead.
+  // Sticky Slack tag / talked-with person — use for weekday reminders on this lead.
   if (isPlaceholderOwner(name) || /^outbound$/i.test(name)) return null;
   return name;
 }
@@ -153,7 +148,6 @@ export async function enrollFollowUp(
     const from = skippedPast
       ? new Date(cursor + (index === 0 ? 0 : item.gapMinutes * 60_000))
       : new Date(absolute);
-    const caller = proposedCaller(sequence, position, lead.owner_name, Boolean(lead.consultation_date));
     const dueAt = scheduleCallback({
       from,
       window: typeof item.step.callback_window === "string" ? item.step.callback_window : null,
@@ -164,6 +158,8 @@ export async function enrollFollowUp(
       avoid: usedByDay.get(item.delay) ?? [],
       hours,
     });
+    // Open Sat/Sun dues use the weekend caller from sequence options when set.
+    const caller = callerForCallbackDue(dueAt, hours, weekdayCaller(lead.owner_name));
     cursor = new Date(dueAt).getTime();
     const minute = chicagoMinute(dueAt);
     if (minute != null) {
@@ -364,7 +360,7 @@ export async function shiftFollowingCalls(
 
   const { data: lead } = await supabase
     .from("leads")
-    .select("created_at, priority")
+    .select("created_at, priority, owner_name")
     .eq("id", leadId)
     .maybeSingle();
   const contactAt = lead?.created_at ? new Date(lead.created_at) : null;
@@ -402,9 +398,15 @@ export async function shiftFollowingCalls(
       usedByDay.set(delayKey, taken);
     }
     previousMs = Number.isFinite(dueMs) ? dueMs : previousMs;
+    const assigned = callerForCallbackDue(dueAt, hours, weekdayCaller(lead?.owner_name));
     const { error: updateError } = await supabase
       .from("lead_jobs")
-      .update({ due_at: dueAt })
+      .update({
+        due_at: dueAt,
+        ...(assigned
+          ? { assigned_name: assigned, detail: `Tag ${assigned}.` }
+          : {}),
+      })
       .eq("id", String(row.id))
       .eq("status", "pending");
     if (updateError) throw new Error(updateError.message);
@@ -486,20 +488,24 @@ export async function pullForwardStaleCallJobs(
       const anchorHours = isCallSequence(next.sequence) ? hoursMap[next.sequence] : DEFAULT_WORK_HOURS;
       const anchorDue = nextOpenCallInstant(new Date(staffDue).toISOString(), anchorHours);
       const anchorMs = new Date(anchorDue).getTime();
-      const { error: anchorError } = await supabase
-        .from("lead_jobs")
-        .update({ due_at: anchorDue })
-        .eq("id", next.id)
-        .eq("status", "pending");
-      if (anchorError) throw new Error(anchorError.message);
       const { data: leadMeta } = await supabase
         .from("leads")
-        .select("created_at, priority")
+        .select("created_at, priority, owner_name")
         .eq("id", leadId)
         .maybeSingle();
       const contactAt = leadMeta?.created_at ? new Date(leadMeta.created_at) : null;
       const delta = anchorMs - nextDue;
       let previousMs = anchorMs;
+      const retag = (dueAt: string, hours: WorkHours) => {
+        const assigned = callerForCallbackDue(dueAt, hours, weekdayCaller(leadMeta?.owner_name));
+        return assigned ? { due_at: dueAt, assigned_name: assigned, detail: `Tag ${assigned}.` } : { due_at: dueAt };
+      };
+      const { error: anchorError } = await supabase
+        .from("lead_jobs")
+        .update(retag(anchorDue, anchorHours))
+        .eq("id", next.id)
+        .eq("status", "pending");
+      if (anchorError) throw new Error(anchorError.message);
       for (const job of jobs.slice(1)) {
         const moved = new Date(String(job.due_at)).getTime() + delta;
         if (!Number.isFinite(moved)) continue;
@@ -513,7 +519,7 @@ export async function pullForwardStaleCallJobs(
         previousMs = new Date(dueAt).getTime();
         const { error: updateError } = await supabase
           .from("lead_jobs")
-          .update({ due_at: dueAt })
+          .update(retag(dueAt, hours))
           .eq("id", job.id)
           .eq("status", "pending");
         if (updateError) throw new Error(updateError.message);
@@ -526,7 +532,7 @@ export async function pullForwardStaleCallJobs(
 
   const { data: lead } = await supabase
     .from("leads")
-    .select("id, created_at, priority, agreement_status, agreement_sent_at")
+    .select("id, created_at, priority, agreement_status, agreement_sent_at, owner_name")
     .eq("id", leadId)
     .maybeSingle();
   const priority = Boolean(lead?.priority) || next.sequence === "want_to_sign";
@@ -546,6 +552,10 @@ export async function pullForwardStaleCallJobs(
   const pulledMs = new Date(pulled).getTime();
   let previousMs = pulledMs;
   const contactAt = lead?.created_at ? new Date(lead.created_at) : null;
+  const retag = (dueAt: string, jobHours: WorkHours) => {
+    const assigned = callerForCallbackDue(dueAt, jobHours, weekdayCaller(lead?.owner_name));
+    return assigned ? { due_at: dueAt, assigned_name: assigned, detail: `Tag ${assigned}.` } : { due_at: dueAt };
+  };
   for (const job of jobs) {
     const due = new Date(String(job.due_at)).getTime() + delta;
     const jobHours = isCallSequence(job.sequence) ? hoursMap[job.sequence] : DEFAULT_WORK_HOURS;
@@ -561,7 +571,7 @@ export async function pullForwardStaleCallJobs(
     if (job.id !== next.id) previousMs = new Date(dueAt).getTime();
     const { error: updateError } = await supabase
       .from("lead_jobs")
-      .update({ due_at: dueAt })
+      .update(retag(dueAt, jobHours))
       .eq("id", job.id)
       .eq("status", "pending");
     if (updateError) throw new Error(updateError.message);

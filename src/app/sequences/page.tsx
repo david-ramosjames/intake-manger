@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { CadenceEditor } from "@/components/CadenceEditor";
 import { saveSequenceHours, syncCallrailCatalog } from "@/lib/ops-actions";
+import { loadStaff } from "@/lib/identity";
 import {
   cadenceFromSteps,
   CALL_SEQUENCES,
@@ -31,12 +32,14 @@ export default async function SequencesPage({
   const params = await searchParams;
   const sequence: CallSequenceId = isCallSequence(params.sequence) ? params.sequence : "first_talk";
   const { supabase } = await requireAdmin();
-  const [{ data: steps, error }, { data: tags }, hours] = await Promise.all([
+  const [{ data: steps, error }, { data: tags }, hours, staff] = await Promise.all([
     supabase.from("sequence_steps").select("sequence, queue, position, delay_minutes, callback_window").order("position"),
     supabase.from("callrail_tags").select("name").order("name"),
     loadWorkHours(supabase),
+    loadStaff(supabase),
   ]);
   const rows = ((steps ?? []) as Step[]).filter((step) => step.sequence === sequence);
+  const staffNames = staff.map((person) => person.name);
 
   return (
     <main className="mx-auto max-w-6xl px-4 py-6">
@@ -71,8 +74,9 @@ export default async function SequencesPage({
         <p className="mt-2 text-xs text-slate-500">
           Slack call reminders post during these hours. Uncheck Sat or Sun to pause that sequence’s call tags for the weekend.
           The callback itself is still placed in the morning, lunch, or afternoon window on open days.
+          Weekend call tag overrides the weekday sticky owner for reminders that fall on an open Saturday or Sunday.
         </p>
-        <HoursForm sequence={sequence} hours={hours[sequence]} />
+        <HoursForm sequence={sequence} hours={hours[sequence]} staffNames={staffNames} />
         <div className="mt-4 flex flex-wrap items-center gap-3">
           <h2 className="text-sm font-semibold">CallRail tags</h2>
           <form action={syncCallrailCatalog}>
@@ -89,7 +93,17 @@ export default async function SequencesPage({
   );
 }
 
-function HoursForm({ sequence, hours }: { sequence: CallSequenceId; hours: WorkHours }) {
+function HoursForm({
+  sequence,
+  hours,
+  staffNames,
+}: {
+  sequence: CallSequenceId;
+  hours: WorkHours;
+  staffNames: string[];
+}) {
+  const weekendCaller =
+    hours.weekendCaller && staffNames.includes(hours.weekendCaller) ? hours.weekendCaller : hours.weekendCaller || "";
   return (
     <form action={saveSequenceHours} className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-2 text-sm">
       <input type="hidden" name="sequence" value={sequence} />
@@ -97,6 +111,20 @@ function HoursForm({ sequence, hours }: { sequence: CallSequenceId; hours: WorkH
       <TimeRange name="weekday" start={hours.weekdayStart} end={hours.weekdayEnd} />
       <DayToggle name="saturday" label="Sat" start={hours.saturdayStart} end={hours.saturdayEnd} />
       <DayToggle name="sunday" label="Sun" start={hours.sundayStart} end={hours.sundayEnd} />
+      <label className="inline-flex items-center gap-1 text-slate-600">
+        Weekend call tag
+        <select name="weekend_caller" defaultValue={weekendCaller} className="rounded border border-slate-300 px-1 py-0.5">
+          <option value="">Weekday owner</option>
+          {hours.weekendCaller && !staffNames.includes(hours.weekendCaller) ? (
+            <option value={hours.weekendCaller}>{hours.weekendCaller}</option>
+          ) : null}
+          {staffNames.map((name) => (
+            <option key={name} value={name}>
+              {name}
+            </option>
+          ))}
+        </select>
+      </label>
       <button type="submit" className="rounded bg-brand px-2 py-1 text-xs font-medium text-navy">
         Save hours
       </button>

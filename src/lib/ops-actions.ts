@@ -2081,6 +2081,14 @@ export async function saveSequenceHours(formData: FormData) {
   const weekday = dayWindow(formData, "weekday", true);
   const saturday = dayWindow(formData, "saturday", formData.getAll("saturday_open").includes("yes"));
   const sunday = dayWindow(formData, "sunday", formData.getAll("sunday_open").includes("yes"));
+  const weekendCallerRaw = text(formData, "weekend_caller");
+  const weekendCaller = weekendCallerRaw?.trim() || null;
+  if (weekendCaller) {
+    const staff = await loadStaff(supabase);
+    if (!matchStaff(weekendCaller, staff)) {
+      throw new Error("Choose a listed staff person for the weekend call tag.");
+    }
+  }
   const { error } = await supabase.from("sequence_hours").upsert({
     sequence,
     weekday_start: weekday.start,
@@ -2089,6 +2097,7 @@ export async function saveSequenceHours(formData: FormData) {
     saturday_end: saturday.end,
     sunday_start: sunday.start,
     sunday_end: sunday.end,
+    weekend_caller: weekendCaller,
   });
   if (error) throw new Error(error.message);
   revalidatePath("/sequences");

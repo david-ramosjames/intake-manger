@@ -3,6 +3,12 @@
 import { useState, type ReactNode } from "react";
 import { ButtonLabel } from "@/components/ButtonLabel";
 import { caseTypeChoices, emailIsUnavailable, EMAIL_NOT_AVAILABLE, nameIsUnavailable, SOURCE_TYPE_OPTIONS, standardLeadEmail } from "@/lib/leads";
+
+function realLeadEmail(value: string): string | null {
+  const email = standardLeadEmail(value);
+  if (!email || email === EMAIL_NOT_AVAILABLE || !email.includes("@")) return null;
+  return email;
+}
 import { getCategoriesForType, getSourcesForCategory, isSourceCategory, type SourceCategory, type SourceType } from "@/lib/source-options";
 import { DECLINE_TAGS, SIZE_TAGS } from "@/lib/tags";
 import { buttonPrimary } from "@/lib/ui";
@@ -87,7 +93,9 @@ export function AddLeadForm({
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [name, setName] = useState("");
+  const [phone, setPhone] = useState("");
   const [email, setEmail] = useState("");
+  const [noPhone, setNoPhone] = useState(false);
   const [sourceType, setSourceType] = useState<SourceType | "">("");
   const [sourceCategory, setSourceCategory] = useState<SourceCategory | "">("");
   const [leadSource, setLeadSource] = useState("");
@@ -105,14 +113,30 @@ export function AddLeadForm({
   const desiredValue = nonPi || qualifiedValue === "no" ? "no" : desired;
   const declineValue = nonPi ? "DEC: Non-PI Legal Matter" : desiredValue === "no" ? decline : "";
   const sizeValue = desiredValue === "yes" ? size : "";
+  const hasPhone = phone.trim().length > 0;
+  const contactEmail = realLeadEmail(email);
 
   return (
     <form
       className="space-y-3"
       onSubmit={(event) => {
         event.preventDefault();
+        if (!hasPhone && !noPhone) {
+          setError("Enter a phone number. If there really is no phone, check “No phone — email only.”");
+          return;
+        }
+        if (noPhone && !contactEmail) {
+          setError("Email is required when there is no phone.");
+          return;
+        }
+        if (noPhone && hasPhone) {
+          setError("Clear the phone field, or uncheck “No phone — email only.”");
+          return;
+        }
         const data = new FormData(event.currentTarget);
-        data.set("email", standardLeadEmail(email) ?? "");
+        data.set("phone", noPhone ? "" : phone.trim());
+        data.set("email", noPhone ? contactEmail ?? "" : standardLeadEmail(email) ?? "");
+        if (noPhone) data.set("no_phone", "1");
         data.set("source_type", sourceType);
         data.set("source_category", sourceCategory);
         data.set("lead_source", leadSource);
@@ -123,6 +147,7 @@ export function AddLeadForm({
         data.set("decline_tag", declineValue);
         data.set("size_tag", sizeValue);
         data.set("signed_decision", signed);
+        if (!hasPhone || noPhone) data.delete("second_case");
         setPending(true);
         setError(null);
         Promise.resolve(action(data))
@@ -147,27 +172,68 @@ export function AddLeadForm({
           )}
         </Label>
         <Label label="Phone">
-          <input name="phone" required inputMode="tel" className={fieldClass} />
+          <input
+            name="phone"
+            required={!noPhone}
+            inputMode="tel"
+            value={phone}
+            disabled={noPhone}
+            onChange={(event) => {
+              setPhone(event.target.value);
+              if (!event.target.value.trim()) setSecondCase(false);
+            }}
+            className={fieldClass}
+          />
         </Label>
         <label className="col-span-2 flex items-start gap-2 text-sm font-normal normal-case tracking-normal text-slate-700">
           <input
             type="checkbox"
-            name="second_case"
-            value="1"
-            checked={secondCase}
-            onChange={(event) => setSecondCase(event.target.checked)}
+            checked={noPhone}
+            onChange={(event) => {
+              const next = event.target.checked;
+              setNoPhone(next);
+              if (next) {
+                setPhone("");
+                setSecondCase(false);
+              }
+            }}
             className="mt-1"
           />
           <span>
-            Second case for this phone
+            No phone — email only
             <span className="block text-xs text-slate-500">
-              Use when this person already has a signed or closed file and is opening a new matter. Also required if another lead is still open on this number.
+              Rare. Use only when the person never gave a phone number.
             </span>
           </span>
         </label>
-        <Label label="Email">
-          <input value={email} autoComplete="off" onChange={(event) => setEmail(event.target.value)} placeholder="Optional" className={fieldClass} />
-          {emailIsUnavailable(email) ? null : (
+        {hasPhone && !noPhone ? (
+          <label className="col-span-2 flex items-start gap-2 text-sm font-normal normal-case tracking-normal text-slate-700">
+            <input
+              type="checkbox"
+              name="second_case"
+              value="1"
+              checked={secondCase}
+              onChange={(event) => setSecondCase(event.target.checked)}
+              className="mt-1"
+            />
+            <span>
+              Second case for this phone
+              <span className="block text-xs text-slate-500">
+                Use when this person already has a signed or closed file and is opening a new matter. Also required if another lead is still open on this number.
+              </span>
+            </span>
+          </label>
+        ) : null}
+        <Label label={noPhone ? "Email (required)" : "Email"}>
+          <input
+            value={email}
+            required={noPhone}
+            autoComplete="off"
+            onChange={(event) => setEmail(event.target.value)}
+            placeholder={noPhone ? "Required when there is no phone" : "Optional"}
+            className={fieldClass}
+          />
+          {noPhone || emailIsUnavailable(email) ? null : (
             <button type="button" onClick={() => setEmail(EMAIL_NOT_AVAILABLE)} className="w-fit text-[11px] font-medium normal-case tracking-normal text-navy underline">
               N/A
             </button>

@@ -1540,14 +1540,17 @@ function LeadFacts({
                 className={fieldClass(false, fieldMissing("phone"))}
               />
             </FieldLabel>
-            <FieldLabel label="Email">
+            <FieldLabel label="Email" invalid={fieldMissing("phone") && !(row.phone ?? "").trim()}>
               <input
                 name="email"
                 value={email}
                 autoComplete="off"
-                onChange={(event) => setEmail(event.target.value)}
+                onChange={(event) => {
+                  setEmail(event.target.value);
+                  setMissingGaps((gaps) => gaps.filter((gap) => gapFieldKey(gap) !== "phone"));
+                }}
                 placeholder="Optional"
-                className={fieldClass()}
+                className={fieldClass(false, fieldMissing("phone") && !(row.phone ?? "").trim())}
               />
               {emailIsUnavailable(email) ? null : (
                 <button type="button" onClick={() => setEmail(EMAIL_NOT_AVAILABLE)} className="mt-1 text-[11px] font-medium text-navy underline">

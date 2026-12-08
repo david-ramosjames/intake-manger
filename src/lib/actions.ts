@@ -5,7 +5,7 @@ import { redirect } from "next/navigation";
 import { callrailConfigured, pushCallrailTags } from "./callrail";
 import { enrollFollowUp, stopFollowUp } from "./followup";
 import { contractSent } from "./desired";
-import { displayContact, isSourceType, officialCaseType, standardLeadEmail } from "./leads";
+import { displayContact, EMAIL_NOT_AVAILABLE, isSourceType, officialCaseType, standardLeadEmail } from "./leads";
 import { isSourceCategory, leadSourceChoice } from "./source-options";
 import { MANAGED_CALLRAIL_TAGS, QUALIFIED_NO, QUALIFIED_YES, injuryTagForCaseType, tagsFromSelection } from "./tags";
 import { toE164 } from "./phone";
@@ -318,9 +318,20 @@ export async function createQuickLead(formData: FormData): Promise<{ error: stri
   const { supabase, email } = await requireStaff();
   const leadName = text(formData, "lead_name");
   const phone = text(formData, "phone");
+  const contactEmail = standardLeadEmail(text(formData, "email"));
+  const noPhone = text(formData, "no_phone") === "1" || text(formData, "no_phone") === "yes";
   if (!leadName) return { error: "Enter a name." };
-  const phoneE164 = toE164(phone);
-  if (!phoneE164) return { error: "Enter a full phone number." };
+  const phoneE164 = phone ? toE164(phone) : null;
+  if (phone && !phoneE164) return { error: "Enter a full phone number." };
+  if (!phoneE164 && !noPhone) {
+    return { error: "Enter a phone number. If there really is no phone, check “No phone — email only.”" };
+  }
+  if (!phoneE164 && noPhone && (!contactEmail || contactEmail === EMAIL_NOT_AVAILABLE || !contactEmail.includes("@"))) {
+    return { error: "Email is required when there is no phone." };
+  }
+  if (phoneE164 && noPhone) {
+    return { error: "Clear the phone field, or uncheck “No phone — email only.”" };
+  }
   const leadDate = dateOrNull(formData, "lead_date") ?? chicagoDay(new Date());
 
   const consulted = text(formData, "consulted");
@@ -368,22 +379,28 @@ export async function createQuickLead(formData: FormData): Promise<{ error: stri
   });
 
   const forceSecondCase = text(formData, "second_case") === "1" || text(formData, "second_case") === "yes";
-  const samePhone = await resolveSamePhoneCreate(supabase, phoneE164, forceSecondCase);
-  if (samePhone.error) return { error: samePhone.error };
+  let samePhone: { prior: SamePhoneLead | null; secondCase: boolean } = { prior: null, secondCase: false };
+  if (phoneE164) {
+    const resolved = await resolveSamePhoneCreate(supabase, phoneE164, forceSecondCase);
+    if (resolved.error) return { error: resolved.error };
+    samePhone = resolved;
+  }
   const inheritedLanguage =
     samePhone.prior?.preferred_language === "en" || samePhone.prior?.preferred_language === "es"
       ? samePhone.prior.preferred_language
       : null;
 
   const signed = signedDecision === "yes";
+  // Email-only leads cannot get SMS/call sequences — same as Slack email capture.
+  const followUp = Boolean(phoneE164) && !signed;
   const { data, error } = await supabase
     .from("leads")
     .insert({
       lead_date: leadDate,
       lead_name: leadName,
-      phone,
+      phone: phoneE164 ? phone : null,
       phone_e164: phoneE164,
-      email: standardLeadEmail(text(formData, "email")),
+      email: contactEmail,
       lead_source: writtenSource.source || null,
       source_type: sourceType,
       source_category: sourceCategory,
@@ -391,7 +408,7 @@ export async function createQuickLead(formData: FormData): Promise<{ error: stri
       lead_status: "New",
       kind: "pursue",
       arrival: "manual",
-      follow_up: !signed,
+      follow_up: followUp,
       needs_verification: false,
       identity_status: "confirmed",
       preferred_language: inheritedLanguage,
@@ -425,7 +442,7 @@ export async function createQuickLead(formData: FormData): Promise<{ error: stri
   await enrollFollowUp(supabase, {
     id: data.id,
     kind: "pursue",
-    follow_up: !signed,
+    follow_up: followUp,
     lead_name: leadName,
     case_type: caseType,
     signed_case: signed,
@@ -434,6 +451,8 @@ export async function createQuickLead(formData: FormData): Promise<{ error: stri
     arrival: "manual",
     owner_name: null,
     created_at: new Date().toISOString(),
+    phone: phoneE164 ? phone : null,
+    phone_e164: phoneE164,
   });
 
   revalidatePath("/");

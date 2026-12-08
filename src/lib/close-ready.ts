@@ -1,7 +1,20 @@
 import { isWorkLead } from "@/lib/caller-class";
-import { isSourceType } from "@/lib/leads";
+import { EMAIL_NOT_AVAILABLE, isSourceType } from "@/lib/leads";
 import { isSourceCategory } from "@/lib/source-options";
 import { QUALIFIED_NO, QUALIFIED_YES, SIZE_TAGS, qualifiedChoice, selectedDecline, selectedOne } from "@/lib/tags";
+
+/** Phone with 7+ real digits, or a real email. All-zero stand-ins do not count. */
+export function hasCloseableContact(lead: {
+  phone?: string | null;
+  phone_e164?: string | null;
+  email?: string | null;
+}): boolean {
+  const digits = (lead.phone_e164 || lead.phone || "").replace(/\D/g, "");
+  const last10 = digits.length > 10 ? digits.slice(-10) : digits;
+  if (digits.length >= 7 && last10.length >= 7 && !/^0+$/.test(last10)) return true;
+  const email = (lead.email ?? "").trim();
+  return Boolean(email.includes("@") && email !== EMAIL_NOT_AVAILABLE);
+}
 
 export const CLOSE_READY_COLUMNS =
   "lead_name, phone, phone_e164, email, identity_status, owner_name, arrival, qualified, callrail_tags, desired_case, signed_case, date_signed, caller_class, case_type, lead_source, source_type, source_category, consultation, consultation_date, screen_by, intake_by, lead_date, created_at";
@@ -125,8 +138,8 @@ function baseCloseGaps(lead: CloseReadyLead): string[] {
   if (lead.identity_status === "needs_review") gaps.push("Confirm the client name");
   const name = lead.lead_name?.trim() ?? "";
   if (!name || /^not captured$/i.test(name)) gaps.push("Lead name");
-  const phone = (lead.phone_e164 || lead.phone || "").replace(/\D/g, "");
-  if (phone.length < 7) gaps.push("Phone");
+  // Phone is the normal contact. Email alone is only for rare no-phone leads.
+  if (!hasCloseableContact(lead)) gaps.push("Phone");
   if (!isSourceType(lead.source_type) || lead.source_type === "Unknown") gaps.push("Source type");
   if (!isSourceCategory(lead.source_category)) gaps.push("Source category");
   if (!lead.lead_source?.trim()) gaps.push("Lead source");

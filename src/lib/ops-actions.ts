@@ -18,7 +18,7 @@ import { isPiCaseType, isSourceType, nameIsUnavailable, officialCaseType, standa
 import { isSourceCategory, leadSourceChoice } from "./source-options";
 import { toE164 } from "./phone";
 import { isPracticeTestPhone } from "./test-phone";
-import { CLOSE_READY_COLUMNS, assertCloseReady, closeGaps, closeIncompleteMessage, consultationIntakeError, referralCloseMessage, type ClosePath } from "./close-ready";
+import { CLOSE_READY_COLUMNS, assertCloseReady, closeGaps, closeIncompleteMessage, consultationIntakeError, hasCloseableContact, referralCloseMessage, type ClosePath } from "./close-ready";
 import { caseTypeIsLead, isLeadOpen, isLostLeadReason, LOST_LEAD_REASONS } from "./funnel";
 import { stampLeadHandlers } from "./call-handler-lookup";
 import { isPlaceholderOwner } from "./talked-with";
@@ -603,6 +603,10 @@ export async function saveLeadDetails(formData: FormData) {
     .eq("id", leadId)
     .maybeSingle();
   if (loadError || !before) throw new Error(loadError?.message ?? "Lead not found");
+  const nextPhone = keepPhone ? before.phone_e164 || before.phone : phoneE164 || phone;
+  if (!hasCloseableContact({ phone: nextPhone, phone_e164: keepPhone ? before.phone_e164 : phoneE164, email: contactEmail })) {
+    throw new Error("Enter a phone number or email.");
+  }
   const patch: Record<string, string | null> = {
     lead_name: leadName,
     email: contactEmail,
@@ -621,7 +625,7 @@ export async function saveLeadDetails(formData: FormData) {
     if (chosenLanguage === "en" || chosenLanguage === "es") patch.preferred_language = chosenLanguage;
   }
   if (!keepPhone) {
-    patch.phone = phone;
+    patch.phone = phoneE164 ? phone : null;
     patch.phone_e164 = phoneE164;
   }
   // Any staff save of the name field — including clearing it — is authoritative.

@@ -2,6 +2,7 @@
 
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { phoneTail } from "@/lib/phone";
+import { stopSignFlowReminders } from "@/lib/sign-flow";
 import { isPracticeTestPhone } from "@/lib/test-phone";
 
 function config() {
@@ -14,14 +15,21 @@ export async function stopSmsFollowUp(
   phone: string,
   actor: string,
 ): Promise<{ ok: boolean; reason?: string; stopped?: number }> {
+  // Closing a lead stops SMS Follow-Up through this function. Sign Flow reminders
+  // are a separate sender; ask that service too. It no-ops unless the lead is closed.
+  const signFlow = stopSignFlowReminders(phone, actor).catch(() => ({ ok: false as const }));
   const { base, token } = config();
-  if (!base || !token) return { ok: false, reason: "not_configured" };
+  if (!base || !token) {
+    await signFlow;
+    return { ok: false, reason: "not_configured" };
+  }
   const response = await fetch(`${base}/api/intake/stop`, {
     method: "POST",
     headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
     body: JSON.stringify({ phone, actor }),
   });
   const data = (await response.json().catch(() => null)) as { ok?: boolean; reason?: string; stopped?: number } | null;
+  await signFlow;
   if (!data) return { ok: false, reason: "unreachable" };
   return { ok: Boolean(data.ok), reason: data.reason, stopped: data.stopped };
 }

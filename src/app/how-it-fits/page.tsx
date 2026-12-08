@@ -210,6 +210,16 @@ const ENVS: { service: string; name: string; why: string }[] = [
   },
   {
     service: "Intake Manager",
+    name: "SIGNFLOW_BASE_URL",
+    why: "Sign Flow origin. Closing a lead asks this service to stop contract reminder texts. Production is https://rjl-signflow.vercel.app.",
+  },
+  {
+    service: "Intake Manager",
+    name: "SIGNFLOW_INTAKE_TOKEN",
+    why: "Must match Sign Flow’s SIGNFLOW_INTAKE_TOKEN. Without it, a closed lead can still get a signing reminder until Sign Flow’s own check runs.",
+  },
+  {
+    service: "Intake Manager",
     name: "TEXT_SENDING",
     why: "Leave off. SMS Follow-Up sends the texts. Set live only if that service is no longer texting the same people.",
   },

@@ -911,6 +911,8 @@ async function closeSignedLead(
     if (lead.text_sequence_status === "active") {
       await supabase.from("leads").update({ text_sequence_status: "stopped" }).eq("id", leadId);
     }
+    const phone = lead.phone_e164 || toE164(lead.phone);
+    if (phone) await askSmsFollowUpStop(phone, actor).catch(() => ({ ok: false }));
     return true;
   }
   await closeLead(supabase, leadId, actor, { lead_status: "Signed", close_reason: "signed", event: "signed", path: "signed" });
@@ -1508,7 +1510,7 @@ export async function markNotALead(leadId: string) {
   const { supabase, email } = await requireStaff();
   const { data, error } = await supabase
     .from("leads")
-    .select("id, signed_case, case_id, lead_status, text_sequence_status, consultation_date, grade, callrail_tags, decline_reason, qualified, identity_status, caller_class, case_type")
+    .select("id, signed_case, case_id, lead_status, text_sequence_status, consultation_date, grade, callrail_tags, decline_reason, qualified, identity_status, caller_class, case_type, phone, phone_e164")
     .eq("id", leadId)
     .maybeSingle();
   if (error || !data) throw new Error(error?.message ?? "Lead not found");
@@ -1528,6 +1530,8 @@ export async function markNotALead(leadId: string) {
     .eq("id", leadId);
   if (updateError) throw new Error(updateError.message);
   await stopFollowUp(supabase, leadId, "Not a lead");
+  const phone = data.phone_e164 || toE164(data.phone);
+  if (phone) await askSmsFollowUpStop(phone, email).catch(() => ({ ok: false }));
   await supabase.from("lead_events").insert({
     lead_id: leadId,
     event_type: "not_a_lead",
@@ -2555,6 +2559,8 @@ export async function confirmSigned(formData: FormData) {
     })
     .eq("id", leadId);
   if (updateError) throw new Error(updateError.message);
+  const phone = before.phone_e164 || toE164(before.phone);
+  if (phone) await askSmsFollowUpStop(phone, email).catch(() => ({ ok: false }));
   if (gaps.length) throw new Error(closeIncompleteMessage(gaps));
   await supabase.from("lead_jobs").update({ status: "skipped", detail: "Signed" }).eq("lead_id", leadId).eq("status", "pending");
   await supabase.from("lead_events").insert({

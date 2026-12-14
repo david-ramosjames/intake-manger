@@ -3,6 +3,10 @@
     {
       "path": "/api/cron/queues",
       "schedule": "*/10 * * * *"
+    },
+    {
+      "path": "/api/cron/callrail-tags",
+      "schedule": "*/10 * * * *"
     }
   ]
 }

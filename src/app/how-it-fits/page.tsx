@@ -191,7 +191,7 @@ const ENVS: { service: string; name: string; why: string }[] = [
   {
     service: "Intake Manager",
     name: "CALLRAIL_API_KEY",
-    why: "Pulls the tag catalog and writes a lead’s tags back onto its CallRail call. Same account key Intake Engine and Site-chat already store.",
+    why: "Pulls the tag catalog. Lead tags are written onto the CallRail call once each evening, after 10:30 PM Central. Same account key Intake Engine and Site-chat already store.",
   },
   {
     service: "Intake Manager",

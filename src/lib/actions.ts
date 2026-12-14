@@ -2,12 +2,11 @@
 
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
-import { callrailConfigured, pushCallrailTags } from "./callrail";
 import { enrollFollowUp, stopFollowUp } from "./followup";
 import { contractSent } from "./desired";
 import { displayContact, EMAIL_NOT_AVAILABLE, isSourceType, officialCaseType, standardLeadEmail } from "./leads";
 import { isSourceCategory, leadSourceChoice } from "./source-options";
-import { MANAGED_CALLRAIL_TAGS, QUALIFIED_NO, QUALIFIED_YES, injuryTagForCaseType, tagsFromSelection } from "./tags";
+import { QUALIFIED_NO, QUALIFIED_YES, injuryTagForCaseType, tagsFromSelection } from "./tags";
 import { toE164 } from "./phone";
 import { chicagoDay } from "./time";
 import type { Lead, LeadArrival, LeadGrade, LeadKind, LeadSentiment } from "./leads";
@@ -623,21 +622,6 @@ export async function updateLead(leadId: string, formData: FormData) {
     });
   } else if (before.follow_up) {
     await stopFollowUp(supabase, leadId, "Follow-up was turned off.");
-  }
-
-  if (changes.callrail_tags && callrailConfigured() && before.callrail_call_id) {
-    try {
-      await pushCallrailTags(before.callrail_call_id, fields.callrail_tags, MANAGED_CALLRAIL_TAGS);
-    } catch (err) {
-      const message = err instanceof Error ? err.message : "CallRail did not take the tags.";
-      await supabase.from("lead_events").insert({
-        lead_id: leadId,
-        event_type: "callrail_tags",
-        actor: email,
-        payload: { error: message },
-      });
-      throw new Error(`Saved on the lead. CallRail did not take the tags. ${message}`);
-    }
   }
 
   revalidatePath("/");

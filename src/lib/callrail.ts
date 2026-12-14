@@ -284,6 +284,43 @@ export async function attachCallrailSources<T extends {
   return filled;
 }
 
+export type CallrailInboundCall = {
+  id: string;
+  phone: string;
+  startedAt: string;
+};
+
+/** Inbound calls from the last few days, used to tag return calls in the evening. */
+export async function listRecentInboundCalls(days: number): Promise<CallrailInboundCall[]> {
+  if (!callrailConfigured()) return [];
+  const calls: CallrailInboundCall[] = [];
+  const start = isoDate(-Math.max(1, days));
+  const end = isoDate(1);
+  for (let page = 1; page <= 8; page += 1) {
+    const params = new URLSearchParams({
+      start_date: start,
+      end_date: end,
+      direction: "inbound",
+      per_page: "250",
+      page: String(page),
+    });
+    const payload = await callrail(`/calls.json?${params.toString()}`);
+    const list = Array.isArray(payload.calls) ? payload.calls : [];
+    for (const row of list) {
+      const call = row as { id?: string; customer_phone_number?: string; start_time?: string; direction?: string };
+      const id = canonicalCallrailId(String(call.id ?? ""));
+      const phone = String(call.customer_phone_number ?? "").trim();
+      const startedAt = String(call.start_time ?? "");
+      if (!id || !phone || !startedAt) continue;
+      if (call.direction && call.direction !== "inbound") continue;
+      calls.push({ id, phone, startedAt });
+    }
+    const total = Number(payload.total_pages ?? page);
+    if (page >= total || list.length === 0) break;
+  }
+  return calls;
+}
+
 function tagNames(value: unknown): string[] {
   if (!Array.isArray(value)) return [];
   return value

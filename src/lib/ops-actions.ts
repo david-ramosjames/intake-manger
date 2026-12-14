@@ -2,9 +2,9 @@
 
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
-import { callrailConfigured, fetchCallrailTags, pushCallrailTags } from "./callrail";
+import { callrailConfigured, fetchCallrailTags } from "./callrail";
 import { DATA_ERROR_CLASS, DATA_ERROR_TAG, EXCLUDED_CALLER_CLASSES, NON_LEAD_TAG, type ExcludedCallerClass } from "./caller-class";
-import { DECLINE_TAGS, MANAGED_CALLRAIL_TAGS, NOT_A_LEAD_TAGS, QUALIFIED_NO, QUALIFIED_YES, declineReasonFromTag, injuryTagForCaseType, selectedDecline, tagsFromSelection } from "./tags";
+import { DECLINE_TAGS, NOT_A_LEAD_TAGS, QUALIFIED_NO, QUALIFIED_YES, declineReasonFromTag, injuryTagForCaseType, selectedDecline, tagsFromSelection } from "./tags";
 import { dispatchDue } from "./dispatch";
 import { callOutcomeLabel, isCallOutcome } from "./calls";
 import { loadStaff, matchStaff } from "./identity";
@@ -776,14 +776,6 @@ export async function saveLeadDetails(formData: FormData) {
     if (qualifiedDecision === "yes" && before.close_suggestion === "not_a_lead") milestone.close_suggestion = null;
     const { error: milestoneError } = await supabase.from("leads").update(milestone).eq("id", leadId);
     if (milestoneError) throw new Error(milestoneError.message);
-    if (callrailConfigured() && before.callrail_call_id) {
-      try {
-        await pushCallrailTags(before.callrail_call_id, tagged.tags, MANAGED_CALLRAIL_TAGS);
-      } catch (err) {
-        // A CallRail miss must not skip the close. The lead tags are already saved.
-        console.error("CallRail tags were not updated", err instanceof Error ? err.message : err);
-      }
-    }
   }
   // Lost after milestones so closeGaps("lost") sees consultation / qualified / desired from this Save.
   if (lostDecision === "yes" || lostDecision === "no") {
@@ -1156,14 +1148,6 @@ async function saveQueueMilestone(
     actor: email,
     payload: change.payload,
   });
-  if (callrailConfigured() && before.callrail_call_id) {
-    try {
-      await pushCallrailTags(before.callrail_call_id, tags, MANAGED_CALLRAIL_TAGS);
-    } catch (err) {
-      const message = err instanceof Error ? err.message : "CallRail did not take the tags.";
-      throw new Error(`Saved on the lead. CallRail did not take the tags. ${message}`);
-    }
-  }
   revalidatePath("/");
   revalidatePath("/priority");
   revalidatePath("/review");
@@ -1493,14 +1477,6 @@ export async function classifyNonLead(formData: FormData) {
     actor: email,
     payload: { caller_class: reason, tag: reasonTag },
   });
-  if (callrailConfigured() && data.callrail_call_id) {
-    try {
-      await pushCallrailTags(data.callrail_call_id, tags, MANAGED_CALLRAIL_TAGS);
-    } catch (err) {
-      const message = err instanceof Error ? err.message : "CallRail did not take the tags.";
-      throw new Error(`Moved to non-leads. CallRail did not take the tags. ${message}`);
-    }
-  }
   revalidatePath("/");
   revalidatePath("/priority");
   revalidatePath(`/leads/${leadId}`);
@@ -2569,14 +2545,6 @@ export async function confirmSigned(formData: FormData) {
     actor: email,
     payload: { confirmed: true },
   });
-  if (callrailConfigured() && before.callrail_call_id) {
-    try {
-      await pushCallrailTags(before.callrail_call_id, tags, MANAGED_CALLRAIL_TAGS);
-    } catch (err) {
-      const message = err instanceof Error ? err.message : "CallRail did not take the tags.";
-      throw new Error(`Signed on the lead. CallRail did not take the tags. ${message}`);
-    }
-  }
   revalidatePath("/");
   revalidatePath(`/leads/${leadId}`);
 }
@@ -2636,21 +2604,6 @@ export async function saveLeadTags(leadId: string, formData: FormData) {
       decline_reason: tagged.decline_reason,
     },
   });
-
-  if (callrailConfigured() && before.callrail_call_id) {
-    try {
-      await pushCallrailTags(before.callrail_call_id, tagged.tags, MANAGED_CALLRAIL_TAGS);
-    } catch (err) {
-      const message = err instanceof Error ? err.message : "CallRail did not take the tags.";
-      await supabase.from("lead_events").insert({
-        lead_id: leadId,
-        event_type: "callrail_tags",
-        actor: email,
-        payload: { error: message },
-      });
-      throw new Error(`Saved on the lead. CallRail did not take the tags. ${message}`);
-    }
-  }
 
   revalidatePath("/");
   revalidatePath("/review");

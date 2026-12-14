@@ -129,7 +129,9 @@ export function consultationIntakeError(
 function addHandlerGaps(lead: CloseReadyLead, gaps: string[], path: ClosePath) {
   if (lead.grandfather_handlers) return;
   if (!screeningOptional(lead, path) && !lead.screen_by?.trim()) gaps.push("Screening");
-  const needsIntake = consultedYes(lead) || qualifiedValue(lead) === true;
+  // Consultation No clears the intake person and locks that field. A qualified
+  // lead with no consultation cannot name one, so only Consultation Yes needs Intake.
+  const needsIntake = consultedYes(lead);
   if (needsIntake && !lead.intake_by?.trim()) gaps.push("Intake");
 }
 

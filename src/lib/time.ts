@@ -196,14 +196,22 @@ function pad(value: number): string {
   return String(value).padStart(2, "0");
 }
 
+/** Callback sequences start at 9:00 AM on Saturday and Sunday. A later saved start stays later. */
+const WEEKEND_CALLBACK_START = 9 * 60;
+
+function weekendStart(start: number, end: number): number {
+  if (start < WEEKEND_CALLBACK_START && WEEKEND_CALLBACK_START < end) return WEEKEND_CALLBACK_START;
+  return start;
+}
+
 function windowFor(dow: number, hours: WorkHours): { start: number; end: number } | null {
   if (dow === 0) {
     if (hours.sundayStart == null || hours.sundayEnd == null) return null;
-    return { start: hours.sundayStart, end: hours.sundayEnd };
+    return { start: weekendStart(hours.sundayStart, hours.sundayEnd), end: hours.sundayEnd };
   }
   if (dow === 6) {
     if (hours.saturdayStart == null || hours.saturdayEnd == null) return null;
-    return { start: hours.saturdayStart, end: hours.saturdayEnd };
+    return { start: weekendStart(hours.saturdayStart, hours.saturdayEnd), end: hours.saturdayEnd };
   }
   return { start: hours.weekdayStart, end: hours.weekdayEnd };
 }

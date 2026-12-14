@@ -74,6 +74,7 @@ export default async function SequencesPage({
         <p className="mt-2 text-xs text-slate-500">
           Slack call reminders post during these hours. Uncheck Sat or Sun to pause that sequence’s call tags for the weekend.
           The callback itself is still placed in the morning, lunch, or afternoon window on open days.
+          Saturday and Sunday callback windows start at 9:00 AM. Weekdays still start at 8:30 AM.
           Weekend call tag overrides the weekday sticky owner for reminders that fall on an open Saturday or Sunday.
         </p>
         <HoursForm sequence={sequence} hours={hours[sequence]} staffNames={staffNames} />
@@ -160,7 +161,7 @@ function DayToggle({
         <input type="checkbox" name={`${name}_open`} value="yes" defaultChecked={open} />
         {label}
       </label>
-      <TimeRange name={name} start={start ?? 8 * 60} end={end ?? 18 * 60} />
+      <TimeRange name={name} start={start ?? 9 * 60} end={end ?? 18 * 60} />
     </span>
   );
 }

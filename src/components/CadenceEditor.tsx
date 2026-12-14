@@ -134,7 +134,7 @@ export function CadenceEditor({
           <h3 className="font-semibold text-navy">Callback time options</h3>
           <p className="mt-1 text-xs text-slate-500">Each attempt uses one of these windows.</p>
           <ul className="mt-3 space-y-2 text-sm">
-            <WindowCard tone="bg-emerald-50 text-emerald-900" title="Morning" detail="8:30 AM – 11:30 AM" />
+            <WindowCard tone="bg-emerald-50 text-emerald-900" title="Morning" detail="8:30 AM – 11:30 AM. Saturday and Sunday start at 9:00 AM." />
             <WindowCard tone="bg-amber-50 text-amber-950" title="Lunch" detail="11:30 AM – 2:30 PM" />
             <WindowCard tone="bg-sky-50 text-sky-950" title="Afternoon" detail="2:30 PM – 5:30 PM" />
             <WindowCard tone="bg-violet-50 text-violet-950" title="Match last contact" detail="The last call or text's time, when that time was during business hours." />
@@ -144,7 +144,7 @@ export function CadenceEditor({
           <h3 className="font-semibold">Recommended timing</h3>
           <ul className="mt-2 list-disc space-y-1 pl-4 text-xs leading-5">
             <li>If a day has two calls, they stay at least 2 hours apart.</li>
-            <li>Nothing is placed before 8:30 AM or after 5:30 PM.</li>
+            <li>Nothing is placed before 8:30 AM on weekdays, before 9:00 AM on Saturday or Sunday, or after 5:30 PM.</li>
             <li>Match last contact keeps that time when it was during business hours. Outside those hours, it moves to the next window and a minute is picked inside it.</li>
           </ul>
         </section>

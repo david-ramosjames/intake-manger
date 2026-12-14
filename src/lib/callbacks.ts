@@ -6,6 +6,8 @@ export const CALLBACK_WINDOWS = ["morning", "lunch", "afternoon", "contact"] as 
 export type CallbackWindow = (typeof CALLBACK_WINDOWS)[number];
 
 const DAY_START = 8 * 60 + 30;
+/** Saturday and Sunday callback sequences start later than the weekday morning. */
+const WEEKEND_START = 9 * 60;
 const DAY_END = 17 * 60 + 30;
 
 const WINDOW = {
@@ -13,6 +15,24 @@ const WINDOW = {
   lunch: [11 * 60 + 30, 14 * 60 + 30],
   afternoon: [14 * 60 + 30, DAY_END],
 } as const;
+
+function startForDay(day: string): number {
+  const dow = new Date(`${day}T12:00:00Z`).getUTCDay();
+  return dow === 0 || dow === 6 ? WEEKEND_START : DAY_START;
+}
+
+function minuteForDay(
+  day: string,
+  chosen: CallbackWindow,
+  contactAt: Date | null,
+  varyKey: string,
+  avoid: number[],
+): number {
+  const start = startForDay(day);
+  if (chosen === "contact") return minuteForLastContact(contactAt, varyKey, avoid, start);
+  if (chosen === "morning") return minuteInWindow(start, WINDOW.morning[1], `${varyKey}:morning`, avoid);
+  return minuteInWindow(...WINDOW[chosen], `${varyKey}:${chosen}`, avoid);
+}
 
 export function isCallbackWindow(value: string | null | undefined): value is CallbackWindow {
   return value === "morning" || value === "lunch" || value === "afternoon" || value === "contact";
@@ -65,16 +85,16 @@ function contactMinute(contactAt: Date | null): number | null {
 
 /**
  * Match last contact keeps the contact's clock time when it falls in business hours.
- * A time before 8:30 AM or after 5:30 PM moves to the next window, morning, and a minute is chosen there.
+ * A time before the day's start (8:30 AM on weekdays, 9:00 AM on Saturday and Sunday)
+ * or after 5:30 PM moves to the morning window, and a minute is chosen there.
  */
-function minuteForLastContact(contactAt: Date | null, varyKey: string, avoid: number[]): number {
+function minuteForLastContact(contactAt: Date | null, varyKey: string, avoid: number[], dayStart = DAY_START): number {
   const contact = contactMinute(contactAt);
-  if (contact != null && contact >= DAY_START && contact < DAY_END) {
+  if (contact != null && contact >= dayStart && contact < DAY_END) {
     if (!avoid.some((taken) => Math.abs(taken - contact) < 5)) return contact;
-    return minuteInWindow(Math.max(DAY_START, contact - 20), Math.min(DAY_END, contact + 21), `${varyKey}:contact`, avoid);
+    return minuteInWindow(Math.max(dayStart, contact - 20), Math.min(DAY_END, contact + 21), `${varyKey}:contact`, avoid);
   }
-  const [start, end] = WINDOW.morning;
-  return minuteInWindow(start, end, `${varyKey}:morning`, avoid);
+  return minuteInWindow(dayStart, WINDOW.morning[1], `${varyKey}:morning`, avoid);
 }
 
 /**
@@ -94,16 +114,13 @@ export function scheduleCallback(input: {
   const hours = input.hours ?? DEFAULT_WORK_HOURS;
   const chosen = isCallbackWindow(input.window) ? input.window : windowForIndex(input.index ?? 0);
   const avoid = input.avoid ?? [];
-  const minute =
-    chosen === "contact"
-      ? minuteForLastContact(input.contactAt, input.varyKey, avoid)
-      : minuteInWindow(...WINDOW[chosen], `${input.varyKey}:${chosen}`, avoid);
   let day = chicagoDay(input.from);
   for (let hop = 0; hop < 14; hop += 1) {
     if (!callDayOpen(day, hours)) {
       day = shiftDay(day, 1);
       continue;
     }
+    const minute = minuteForDay(day, chosen, input.contactAt, input.varyKey, avoid);
     const iso = chicagoLocalToIso(`${day}T${clock(minute)}`);
     if (new Date(iso).getTime() + 60_000 >= input.from.getTime()) return iso;
     day = shiftDay(day, 1);

@@ -555,7 +555,23 @@ export default async function LeadListPage({
     merged.set(lead.id, lead);
   }
   const selected = (selectedRows.data?.[0] ?? undefined) as ListLead | undefined;
-  if (selected) merged.set(selected.id, selected);
+  const selectedParked =
+    selected?.caller_class === "non_pi" && (selected.lead_status === "Lost" || selected.lead_status === "Referred");
+  const selectedClosed =
+    selected &&
+    !q &&
+    funnel !== "closed" &&
+    queue !== "nonleads" &&
+    !selectedParked &&
+    !signedFileStillOpen(selected) &&
+    !isPracticeTestPhone(selected.phone_e164 || selected.phone) &&
+    (selected.lead_status === "Lost" ||
+      selected.lead_status === "Referred" ||
+      selected.lead_status === "Promoted" ||
+      selected.lead_status === "Signed" ||
+      selected.signed_case ||
+      Boolean(selected.case_id));
+  if (selected && !selectedClosed) merged.set(selected.id, selected);
   const leads = [...merged.values()];
   const destinations = ((destinationResult.data ?? []) as ReferralDestination[]).map((destination) => ({
     ...destination,
@@ -805,6 +821,13 @@ export default async function LeadListPage({
       return true;
     })
     .filter((group) => matchesLegacy(view, group.row.lead))
+    .filter((group) => {
+      if (funnel === "closed" || queue === "nonleads" || q) return true;
+      if (parkedIds.has(group.row.lead.id)) return true;
+      const lead = group.row.lead;
+      if (isPracticeTestPhone(lead.phone_e164 || lead.phone)) return true;
+      return group.row.cycle !== "closed" && group.row.cycle !== "signed";
+    })
     .sort((a, b) => (a.row.lead.id < b.row.lead.id ? -1 : a.row.lead.id > b.row.lead.id ? 1 : 0));
   if (selectedId && !shown.some((group) => group.row.lead.id === selectedId || group.others.some((other) => other.lead.id === selectedId))) {
     const extra = combined.find((group) => group.row.lead.id === selectedId || group.others.some((other) => other.lead.id === selectedId));

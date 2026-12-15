@@ -33,17 +33,35 @@ export async function fetchCallrailTags(): Promise<{ id: string; name: string }[
     .filter((tag) => tag.name);
 }
 
-/** CallRail accepts CAL plus lowercase hex. The same id in uppercase 404s. */
+/** CallRail accepts CAL/FOR plus lowercase hex. The same id in uppercase 404s. */
 export function canonicalCallrailId(callId: string | null | undefined): string | null {
   const id = callId?.trim() ?? "";
   if (!id) return null;
-  const match = id.match(/^CAL([0-9a-f]+)$/i);
+  const match = id.match(/^(CAL|FOR)([0-9a-f]+)$/i);
   if (!match) return id;
-  return `CAL${match[1].toLowerCase()}`;
+  return `${match[1].toUpperCase()}${match[2].toLowerCase()}`;
+}
+
+export function callrailInteractionKind(id: string | null | undefined): "call" | "form" | null {
+  const value = canonicalCallrailId(id);
+  if (!value) return null;
+  if (value.startsWith("CAL")) return "call";
+  if (value.startsWith("FOR")) return "form";
+  return null;
+}
+
+function callrailInteractionPath(id: string): string {
+  const kind = callrailInteractionKind(id);
+  if (kind === "form") return `/form_submissions/${encodeURIComponent(id)}.json`;
+  return `/calls/${encodeURIComponent(id)}.json`;
 }
 
 export function callrailCallId(text: string | null | undefined): string | null {
   return canonicalCallrailId(text?.match(/event_id=(CAL[0-9a-f]+)/i)?.[1]);
+}
+
+export function callrailFormId(text: string | null | undefined): string | null {
+  return canonicalCallrailId(text?.match(/event_id=(FOR[0-9a-f]+)/i)?.[1]);
 }
 
 export type CallrailCallMeta = {
@@ -290,6 +308,12 @@ export type CallrailInboundCall = {
   startedAt: string;
 };
 
+export type CallrailFormSubmission = {
+  id: string;
+  phone: string;
+  startedAt: string;
+};
+
 /** Inbound calls from the last few days, used to tag return calls in the evening. */
 export async function listRecentInboundCalls(days: number): Promise<CallrailInboundCall[]> {
   if (!callrailConfigured()) return [];
@@ -321,6 +345,36 @@ export async function listRecentInboundCalls(days: number): Promise<CallrailInbo
   return calls;
 }
 
+/** Form submissions from the last few days, used to tag forms in the evening. */
+export async function listRecentFormSubmissions(days: number): Promise<CallrailFormSubmission[]> {
+  if (!callrailConfigured()) return [];
+  const forms: CallrailFormSubmission[] = [];
+  const start = isoDate(-Math.max(1, days));
+  const end = isoDate(1);
+  for (let page = 1; page <= 8; page += 1) {
+    const params = new URLSearchParams({
+      start_date: start,
+      end_date: end,
+      per_page: "250",
+      page: String(page),
+      fields: "customer_phone_number,submitted_at,lead_status,tags",
+    });
+    const payload = await callrail(`/form_submissions.json?${params.toString()}`);
+    const list = Array.isArray(payload.form_submissions) ? payload.form_submissions : [];
+    for (const row of list) {
+      const form = row as { id?: string; customer_phone_number?: string; submitted_at?: string };
+      const id = canonicalCallrailId(String(form.id ?? ""));
+      const phone = String(form.customer_phone_number ?? "").trim();
+      const startedAt = String(form.submitted_at ?? "");
+      if (!id || !phone || !startedAt) continue;
+      forms.push({ id, phone, startedAt });
+    }
+    const total = Number(payload.total_pages ?? page);
+    if (page >= total || list.length === 0) break;
+  }
+  return forms;
+}
+
 function tagNames(value: unknown): string[] {
   if (!Array.isArray(value)) return [];
   return value
@@ -332,15 +386,16 @@ function tagNames(value: unknown): string[] {
     .filter(Boolean);
 }
 
-/** Keep tags that are not part of this set, then apply the lead's current tags. */
-export async function pushCallrailTags(callId: string, tags: string[], managed: readonly string[]): Promise<void> {
-  const id = canonicalCallrailId(callId);
-  if (!id) throw new Error("CallRail did not take the tags.");
-  const payload = await callrail(`/calls/${encodeURIComponent(id)}.json`);
+/** Keep tags that are not part of this set, then apply the lead's current tags. Works for calls and form submissions. */
+export async function pushCallrailTags(interactionId: string, tags: string[], managed: readonly string[]): Promise<void> {
+  const id = canonicalCallrailId(interactionId);
+  if (!id || !callrailInteractionKind(id)) throw new Error("CallRail did not take the tags.");
+  const path = callrailInteractionPath(id);
+  const payload = await callrail(path);
   const owned = new Set(managed);
   const kept = tagNames(payload.tags).filter((tag) => !owned.has(tag));
   const next = [...new Set([...kept, ...tags])];
-  await callrail(`/calls/${encodeURIComponent(id)}.json`, {
+  await callrail(path, {
     method: "PUT",
     body: JSON.stringify({ tags: next }),
   });
@@ -348,16 +403,17 @@ export async function pushCallrailTags(callId: string, tags: string[], managed: 
 
 export type CallrailQualification = "good_lead" | "not_a_lead";
 
-/** Thumbs up is good_lead. Thumbs down is not_a_lead. A later call already marked from the first stays as it is. */
-export async function setCallrailQualification(callId: string, status: CallrailQualification): Promise<void> {
-  const id = canonicalCallrailId(callId);
-  if (!id) return;
-  const payload = await callrail(`/calls/${encodeURIComponent(id)}.json?fields=lead_status`);
+/** Thumbs up is good_lead. Thumbs down is not_a_lead. A later interaction already marked from the first stays as it is. */
+export async function setCallrailQualification(interactionId: string, status: CallrailQualification): Promise<void> {
+  const id = canonicalCallrailId(interactionId);
+  if (!id || !callrailInteractionKind(id)) return;
+  const path = callrailInteractionPath(id);
+  const payload = await callrail(`${path}?fields=lead_status`);
   const current = String(payload.lead_status ?? "");
   if (status === "good_lead" && (current === "good_lead" || current === "previously_marked_good_lead")) return;
   if (status === "not_a_lead" && current === "not_a_lead") return;
   try {
-    await callrail(`/calls/${encodeURIComponent(id)}.json`, {
+    await callrail(path, {
       method: "PUT",
       body: JSON.stringify({ lead_status: status }),
     });
@@ -399,4 +455,36 @@ export async function listCallsForPhone(phone: string, startDate: string, endDat
     if (page >= total || list.length === 0) break;
   }
   return calls;
+}
+
+/** Form submissions from one caller, used to put the same tags and qualification on every form for that lead. */
+export async function listFormSubmissionsForPhone(phone: string, startDate: string, endDate: string): Promise<CallrailFormSubmission[]> {
+  if (!callrailConfigured()) return [];
+  const digits = phone.replace(/\D/g, "").slice(-10);
+  if (digits.length < 10) return [];
+  const forms: CallrailFormSubmission[] = [];
+  for (let page = 1; page <= 4; page += 1) {
+    const params = new URLSearchParams({
+      search: digits,
+      start_date: startDate,
+      end_date: endDate,
+      per_page: "100",
+      page: String(page),
+      fields: "customer_phone_number,submitted_at",
+    });
+    const payload = await callrail(`/form_submissions.json?${params.toString()}`);
+    const list = Array.isArray(payload.form_submissions) ? payload.form_submissions : [];
+    for (const row of list) {
+      const form = row as { id?: string; customer_phone_number?: string; submitted_at?: string };
+      const id = canonicalCallrailId(String(form.id ?? ""));
+      const caller = String(form.customer_phone_number ?? "").trim();
+      const startedAt = String(form.submitted_at ?? "");
+      if (!id || !caller || !startedAt) continue;
+      if (caller.replace(/\D/g, "").slice(-10) !== digits) continue;
+      forms.push({ id, phone: caller, startedAt });
+    }
+    const total = Number(payload.total_pages ?? page);
+    if (page >= total || list.length === 0) break;
+  }
+  return forms;
 }

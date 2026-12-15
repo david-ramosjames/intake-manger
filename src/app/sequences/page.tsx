@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { CadenceEditor } from "@/components/CadenceEditor";
-import { saveSequenceHours, syncCallrailCatalog } from "@/lib/ops-actions";
+import { saveCallrailTagSync, saveSequenceHours, syncCallrailCatalog } from "@/lib/ops-actions";
+import { createSupabaseServiceClient } from "@/lib/supabase/service";
 import { loadStaff } from "@/lib/identity";
 import {
   cadenceFromSteps,
@@ -32,12 +33,14 @@ export default async function SequencesPage({
   const params = await searchParams;
   const sequence: CallSequenceId = isCallSequence(params.sequence) ? params.sequence : "first_talk";
   const { supabase } = await requireAdmin();
-  const [{ data: steps, error }, { data: tags }, hours, staff] = await Promise.all([
+  const [{ data: steps, error }, { data: tags }, hours, staff, tagState] = await Promise.all([
     supabase.from("sequence_steps").select("sequence, queue, position, delay_minutes, callback_window").order("position"),
     supabase.from("callrail_tags").select("name").order("name"),
     loadWorkHours(supabase),
     loadStaff(supabase),
+    createSupabaseServiceClient().from("callrail_tag_state").select("enabled").eq("id", "nightly").maybeSingle(),
   ]);
+  const tagSyncOn = tagState.data?.enabled === true;
   const rows = ((steps ?? []) as Step[]).filter((step) => step.sequence === sequence);
   const staffNames = staff.map((person) => person.name);
 
@@ -68,6 +71,21 @@ export default async function SequencesPage({
       <div className="mt-4">
         <CadenceEditor key={`${sequence}-${params.saved ?? "edit"}`} sequence={sequence} initial={cadenceFromSteps(rows)} saved={Boolean(params.saved)} />
       </div>
+
+      <form action={saveCallrailTagSync} className="mt-4 flex flex-wrap items-center gap-3 rounded-xl border border-slate-200 bg-white px-5 py-4 text-sm">
+        <label className="inline-flex items-center gap-2 text-slate-700">
+          <input type="checkbox" name="callrail_tag_sync" value="yes" defaultChecked={tagSyncOn} />
+          Write CallRail tags and qualification each evening
+        </label>
+        <button type="submit" className="rounded bg-brand px-2 py-1 text-xs font-medium text-navy">
+          Save
+        </button>
+        <p className="w-full text-xs text-slate-500">
+          {tagSyncOn
+            ? "On. Tags and thumbs are written after 10:30 PM Central."
+            : "Off. Evening CallRail tags and qualification are not written."}
+        </p>
+      </form>
 
       <details className="mt-4 rounded-xl border border-slate-200 bg-white px-5 py-4">
         <summary className={`${buttonQuiet} w-fit cursor-pointer list-none`}>More options</summary>

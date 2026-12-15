@@ -2610,6 +2610,15 @@ export async function saveLeadTags(leadId: string, formData: FormData) {
   revalidatePath(`/leads/${leadId}`);
 }
 
+export async function saveCallrailTagSync(formData: FormData) {
+  await requireAdmin();
+  const enabled = formData.get("callrail_tag_sync") === "yes";
+  const supabase = createSupabaseServiceClient();
+  const { error } = await supabase.from("callrail_tag_state").update({ enabled }).eq("id", "nightly");
+  if (error) throw new Error(error.message);
+  revalidatePath("/sequences");
+}
+
 export async function syncCallrailCatalog() {
   const { supabase } = await requireStaff();
   if (!callrailConfigured()) throw new Error("Set CALLRAIL_API_KEY and CALLRAIL_ACCOUNT_ID first.");

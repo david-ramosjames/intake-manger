@@ -345,3 +345,58 @@ export async function pushCallrailTags(callId: string, tags: string[], managed: 
     body: JSON.stringify({ tags: next }),
   });
 }
+
+export type CallrailQualification = "good_lead" | "not_a_lead";
+
+/** Thumbs up is good_lead. Thumbs down is not_a_lead. A later call already marked from the first stays as it is. */
+export async function setCallrailQualification(callId: string, status: CallrailQualification): Promise<void> {
+  const id = canonicalCallrailId(callId);
+  if (!id) return;
+  const payload = await callrail(`/calls/${encodeURIComponent(id)}.json?fields=lead_status`);
+  const current = String(payload.lead_status ?? "");
+  if (status === "good_lead" && (current === "good_lead" || current === "previously_marked_good_lead")) return;
+  if (status === "not_a_lead" && current === "not_a_lead") return;
+  try {
+    await callrail(`/calls/${encodeURIComponent(id)}.json`, {
+      method: "PUT",
+      body: JSON.stringify({ lead_status: status }),
+    });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : "";
+    if (status === "good_lead" && message.includes("400")) return;
+    throw err;
+  }
+}
+
+/** Inbound calls from one caller, used to put the same qualification on every call for that lead. */
+export async function listCallsForPhone(phone: string, startDate: string, endDate: string): Promise<CallrailInboundCall[]> {
+  if (!callrailConfigured()) return [];
+  const digits = phone.replace(/\D/g, "").slice(-10);
+  if (digits.length < 10) return [];
+  const calls: CallrailInboundCall[] = [];
+  for (let page = 1; page <= 4; page += 1) {
+    const params = new URLSearchParams({
+      search: digits,
+      start_date: startDate,
+      end_date: endDate,
+      direction: "inbound",
+      per_page: "100",
+      page: String(page),
+    });
+    const payload = await callrail(`/calls.json?${params.toString()}`);
+    const list = Array.isArray(payload.calls) ? payload.calls : [];
+    for (const row of list) {
+      const call = row as { id?: string; customer_phone_number?: string; start_time?: string; direction?: string };
+      const id = canonicalCallrailId(String(call.id ?? ""));
+      const caller = String(call.customer_phone_number ?? "").trim();
+      const startedAt = String(call.start_time ?? "");
+      if (!id || !caller || !startedAt) continue;
+      if (call.direction && call.direction !== "inbound") continue;
+      if (caller.replace(/\D/g, "").slice(-10) !== digits) continue;
+      calls.push({ id, phone: caller, startedAt });
+    }
+    const total = Number(payload.total_pages ?? page);
+    if (page >= total || list.length === 0) break;
+  }
+  return calls;
+}

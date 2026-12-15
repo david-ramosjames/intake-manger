@@ -82,7 +82,7 @@ export default async function SequencesPage({
         </button>
         <p className="w-full text-xs text-slate-500">
           {tagSyncOn
-            ? "On. Tags and thumbs are written to calls and form submissions after 10:30 PM Central."
+            ? "On. Tags and thumbs are written to calls and form submissions after 10:30 PM Central for leads from 12/15/2026 on. Older CallRail history stays manual."
             : "Off. Evening CallRail tags and qualification are not written."}
         </p>
       </form>

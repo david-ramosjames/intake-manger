@@ -50,6 +50,8 @@ const DrawerNoticeContext = createContext<(notice: DrawerNotice | null) => void>
 const ConsultChoiceContext = createContext<"yes" | "no" | "">("");
 const SetConsultChoiceContext = createContext<(value: "yes" | "no" | "") => void>(() => {});
 
+const UNCONFIRMED_SAVE = "Could not confirm the save. Reload the lead and check your changes before trying again.";
+
 function useNotedSubmit() {
   const notify = useContext(DrawerNoticeContext);
   const [pending, setPending] = useState(false);
@@ -61,12 +63,7 @@ function useNotedSubmit() {
       notify({ tone: "saved", text: "Saved" });
     } catch (err) {
       const text = err instanceof Error ? err.message : "Could not save.";
-      // Next can reject a finished server action when the follow-up RSC render fails in production.
-      if (text.includes("Server Components render")) {
-        notify({ tone: "saved", text: "Saved" });
-      } else {
-        notify({ tone: "error", text });
-      }
+      notify({ tone: "error", text: text.includes("Server Components render") ? UNCONFIRMED_SAVE : text });
     } finally {
       setPending(false);
     }
@@ -1481,11 +1478,6 @@ function LeadFacts({
           notify({ tone: "error", text });
           setError(text);
         }
-      } else if (text.includes("Server Components render")) {
-        setSaved(true);
-        setError(null);
-        setMissingGaps([]);
-        notify({ tone: "saved", text: "Saved" });
       } else {
         notify({ tone: "error", text });
         setError(text);
@@ -1520,13 +1512,15 @@ function LeadFacts({
     } catch (err) {
       const text = err instanceof Error ? err.message : "Could not save";
       if (!text.includes("Server Components render")) throw err;
-      // RSC can fail after a successful write — confirm Lost before treating it as closed.
-      if (!(lostValue === "yes" && isLostLeadReason(lostReason))) return { closed: false };
+      // A status check can confirm closure, but cannot confirm the other edits.
+      if (!(lostValue === "yes" && isLostLeadReason(lostReason))) throw new Error(UNCONFIRMED_SAVE);
       const check = await fetch(`/api/leads/${row.id}/status`, { cache: "no-store" })
         .then((response) => (response.ok ? response.json() : null))
         .catch(() => null);
-      if (check?.lead_status === "Lost") return { closed: true };
-      throw new Error("Could not close as lost. Try Save again.");
+      if (check?.lead_status === "Lost") {
+        throw new Error("The lead is closed as lost. Reload to verify the other changes.");
+      }
+      throw new Error(UNCONFIRMED_SAVE);
     }
   }
   const caseOptions = caseTypeChoices(row.caseType);
@@ -2745,7 +2739,9 @@ export function LeadDrawer({
     setTab("details");
   }, [row.id, row.consulted, startReferral]);
   const [notice, setNotice] = useState<DrawerNotice | null>(null);
-  const [touches, setTouches] = useState<Touch[] | null>(null);
+  const [activity, setActivity] = useState<{ id: string; touches: Touch[] | null } | null>(null);
+  const [activityAttempt, setActivityAttempt] = useState(0);
+  const history = activity?.id === row.id ? activity : null;
   useEffect(() => {
     setNotice(null);
   }, [row.id]);
@@ -2755,20 +2751,17 @@ export function LeadDrawer({
     return () => window.clearTimeout(timer);
   }, [notice]);
   useEffect(() => {
-    let cancel = false;
-    setTouches(null);
-    fetch(`/api/leads/${row.id}/activity`)
-      .then((response) => (response.ok ? response.json() : []))
-      .then((data: Touch[]) => {
-        if (!cancel) setTouches(Array.isArray(data) ? data : []);
+    const controller = new AbortController();
+    fetch(`/api/leads/${row.id}/activity`, { signal: controller.signal })
+      .then((response) => (response.ok ? response.json() : null))
+      .then((data: unknown) => {
+        if (!controller.signal.aborted) setActivity({ id: row.id, touches: Array.isArray(data) ? data : null });
       })
       .catch(() => {
-        if (!cancel) setTouches([]);
+        if (!controller.signal.aborted) setActivity({ id: row.id, touches: null });
       });
-    return () => {
-      cancel = true;
-    };
-  }, [row.id]);
+    return () => controller.abort();
+  }, [row.id, activityAttempt]);
 
   const contract = contractLabel(row);
 
@@ -2898,7 +2891,25 @@ export function LeadDrawer({
           onIntakeChange={(name) => setPickedHandlers({ leadId: row.id, screen: screenBy, intake: name })}
         />
       </div>
-      {tab === "activity" ? <ActivityThread touches={touches} row={row} staff={staff} /> : null}
+      {tab === "activity" ? (
+        history && history.touches === null ? (
+          <div className="p-4 text-sm" role="alert">
+            Could not load activity.{" "}
+            <button
+              type="button"
+              className="font-medium text-navy underline"
+              onClick={() => {
+                setActivity(null);
+                setActivityAttempt((value) => value + 1);
+              }}
+            >
+              Try again
+            </button>
+          </div>
+        ) : (
+          <ActivityThread touches={history?.touches ?? null} row={row} staff={staff} />
+        )
+      ) : null}
       {tab === "overview" ? (
       <div className="min-h-0 flex-1 space-y-5 overflow-y-auto px-4 py-4">
         <div className="flex flex-wrap gap-3 text-sm">

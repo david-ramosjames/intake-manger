@@ -135,23 +135,29 @@ export async function dispatchDue(supabase: SupabaseClient) {
   const jobs = [...(waiting ?? []), ...(fresh ?? [])];
 
   const leadIds = [...new Set((jobs ?? []).map((job) => job.lead_id as string))];
-  const { data: leads } = leadIds.length
+  const { data: leads, error: leadError } = leadIds.length
     ? await supabase
         .from("leads")
         .select("id, lead_name, phone, phone_e164, slack_channel_id, slack_thread_ts, slack_message_ts, slack_permalink, signed_case, case_id, lead_status, caller_class, kind, agreement_status, agreement_sent_at, priority, owner_name, consultation_date, test")
         .in("id", leadIds)
-    : { data: [] };
+    : { data: [], error: null };
+  // Leave the batch pending if the lookup failed. A failed read says nothing about closure.
+  if (leadError) throw new Error(leadError.message);
   const byId = new Map((leads ?? []).map((lead) => [lead.id as string, lead as LeadRow]));
   const talked = await talkedIds(supabase, leadIds);
 
   for (const job of (jobs ?? []) as Job[]) {
     const lead = byId.get(job.lead_id);
-    if (lead?.test && !slackTestMatch(lead, slack.testPhone)) continue;
-    if (!lead || closed(lead) || (job.queue === "text" && lead.kind === "needs_info")) {
-      const detail = lead && !isWorkLead(lead)
+    if (!lead) {
+      result.failed += 1;
+      continue;
+    }
+    if (lead.test && !slackTestMatch(lead, slack.testPhone)) continue;
+    if (closed(lead) || (job.queue === "text" && lead.kind === "needs_info")) {
+      const detail = !isWorkLead(lead)
         ? "Not a lead. Call sequence stopped."
         : "Lead is closed or this queue does not apply.";
-      if (lead && closed(lead)) {
+      if (closed(lead)) {
         await supabase
           .from("lead_jobs")
           .update({ status: "skipped", detail })
@@ -292,12 +298,13 @@ export async function dispatchDue(supabase: SupabaseClient) {
   if (postError) throw new Error(postError.message);
 
   const postLeadIds = [...new Set((posts ?? []).map((post) => post.lead_id as string))];
-  const { data: postLeads } = postLeadIds.length
+  const { data: postLeads, error: postLeadError } = postLeadIds.length
     ? await supabase
         .from("leads")
         .select("id, phone, phone_e164, slack_channel_id, slack_thread_ts, slack_message_ts, slack_permalink")
         .in("id", postLeadIds)
-    : { data: [] };
+    : { data: [], error: null };
+  if (postLeadError) throw new Error(postLeadError.message);
   const postById = new Map((postLeads ?? []).map((lead) => [lead.id as string, lead]));
 
   for (const post of (posts ?? []) as SlackPost[]) {
@@ -311,12 +318,16 @@ export async function dispatchDue(supabase: SupabaseClient) {
           slack_permalink: string | null;
         }
       | undefined;
+    if (!lead) {
+      result.failed += 1;
+      continue;
+    }
     const mention = post.mention ? `<@${post.mention.replace(/[<@>]/g, "")}> ` : "";
-    if (!slack.posting || !slackTestMatch(lead ?? {}, slack.testPhone)) continue;
+    if (!slack.posting || !slackTestMatch(lead, slack.testPhone)) continue;
     const posted = await postToSlack({
       token: slack.token,
-      channel: slackLeadChannel(lead ?? {}, slack.channelId || LEAD_CHANNEL_ID),
-      threadTs: slackThreadParent(lead ?? {}),
+      channel: slackLeadChannel(lead, slack.channelId || LEAD_CHANNEL_ID),
+      threadTs: slackThreadParent(lead),
       text: `${mention}${post.body}`,
     });
     if (!posted.ok) {

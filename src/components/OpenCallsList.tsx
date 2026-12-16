@@ -44,6 +44,7 @@ export function OpenCallsList({
   tag,
   completed,
   autoClosed,
+  admin = false,
   initialRow,
 }: {
   view: "waiting" | "upcoming";
@@ -65,23 +66,36 @@ export function OpenCallsList({
   const [selectedId, setSelectedId] = useState(initialRow?.id ?? "");
   const [row, setRow] = useState<QueueRow | null>(initialRow ?? null);
 
+  const [loadFailed, setLoadFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+
+  // A partial call card must never initialize the editable lead form.
   useEffect(() => {
-    if (!selectedId) return;
-    let cancel = false;
-    fetch(`/api/leads/${selectedId}/shelf`)
+    if (!selectedId || row?.id === selectedId) return;
+    const controller = new AbortController();
+    fetch(`/api/leads/${selectedId}/shelf`, { signal: controller.signal, cache: "no-store" })
       .then((response) => (response.ok ? response.json() : null))
       .then((payload: { row?: QueueRow } | null) => {
-        if (!cancel && payload?.row) setRow(payload.row);
+        if (controller.signal.aborted) return;
+        const lead = payload?.row;
+        if (lead?.id !== selectedId || lead.email === undefined || lead.caseType === undefined) {
+          setLoadFailed(true);
+          return;
+        }
+        setRow(lead);
       })
-      .catch(() => {});
-    return () => {
-      cancel = true;
-    };
-  }, [selectedId]);
+      .catch(() => {
+        if (!controller.signal.aborted) setLoadFailed(true);
+      });
+    return () => controller.abort();
+  }, [selectedId, row?.id, attempt]);
 
   function openLead(job: OpenCallCard) {
     setSelectedId(job.leadId);
-    setRow((current) => (current?.id === job.leadId ? current : fallbackRow(job)));
+    if (selectedId !== job.leadId) {
+      setRow(null);
+      setLoadFailed(false);
+    }
     window.history.replaceState(null, "", callsHref(view, job.leadId, tag));
   }
 
@@ -91,8 +105,7 @@ export function OpenCallsList({
     window.history.replaceState(null, "", callsHref(view, "", tag));
   }
 
-  const job = jobs.find((item) => item.leadId === selectedId);
-  const selected = !selectedId ? null : row?.id === selectedId ? row : job ? fallbackRow(job) : null;
+  const selected = row?.id === selectedId ? row : null;
 
   return (
     <>
@@ -168,7 +181,7 @@ export function OpenCallsList({
         </div>
       ) : null}
 
-      <div className={`mt-6 grid items-start gap-4 ${selected ? "lg:grid-cols-[minmax(0,1fr)_28rem]" : ""}`}>
+      <div className={`mt-6 grid items-start gap-4 ${selectedId ? "lg:grid-cols-[minmax(0,1fr)_28rem]" : ""}`}>
         <ul className="min-w-0 space-y-3">
           {jobs.map((job, index) => (
             <li key={job.id} className="space-y-3">
@@ -239,8 +252,30 @@ export function OpenCallsList({
             templates={templates}
             propertyDamageGuides={propertyDamageGuides}
             staff={staffNames}
+            admin={admin}
             onClose={closeLead}
           />
+        ) : selectedId ? (
+          <aside className="rounded-xl border border-slate-200 bg-white p-4 text-sm">
+            <div className="flex items-center justify-between gap-3">
+              <p role={loadFailed ? "alert" : "status"}>
+                {loadFailed ? "Could not load this lead." : "Loading lead details…"}
+              </p>
+              <button type="button" onClick={closeLead} className="text-navy underline">Close</button>
+            </div>
+            {loadFailed ? (
+              <button
+                type="button"
+                className="mt-3 font-medium text-navy underline"
+                onClick={() => {
+                  setLoadFailed(false);
+                  setAttempt((value) => value + 1);
+                }}
+              >
+                Try again
+              </button>
+            ) : null}
+          </aside>
         ) : null}
       </div>
     </>
@@ -254,92 +289,4 @@ function callsHref(view: "waiting" | "upcoming", leadId?: string, tag?: string):
   if (tag) params.set("tag", tag);
   const query = params.toString();
   return query ? `/open-calls?${query}` : "/open-calls";
-}
-
-function fallbackRow(job: OpenCallCard): QueueRow {
-  return {
-    id: job.leadId,
-    title: job.title,
-    samePhone: [],
-    closeSuggestion: null,
-    identityStatus: null,
-    identityEvidence: null,
-    suggestedName: null,
-    accident: "—",
-    caseType: "",
-    leadSource: "",
-    sourceType: "",
-    sourceCategory: "",
-    when: "",
-    openedLabel: "—",
-    openedKey: "",
-    consulted: "",
-    signedDate: "",
-    priority: null,
-    prioritySuggestion: null,
-    actionTitle: job.sequenceLabel,
-    label: "Initial Contact",
-    stageClassName: "bg-amber-50 text-amber-900",
-    stageStripe: "shadow-[inset_3px_0_0_0_#f59e0b]",
-    step: "—",
-    tags: [],
-    callrail: false,
-    declineReason: null,
-    qualifiedLabel: "—",
-    consultWhen: "—",
-    desired: "—",
-    desiredLocked: false,
-    signed: false,
-    lostReason: null,
-    nonPi: false,
-    practiceArea: null,
-    referralSent: false,
-    referralDeclined: false,
-    referralFirm: null,
-    callerClass: null,
-    preferredLanguage: null,
-    confirmSigned: false,
-    lastLabel: "Never",
-    lastDays: null,
-    consultKey: "",
-    waiting: job.overdue,
-    automationLabel: "—",
-    automationBad: false,
-    signingOn: false,
-    canStartText: false,
-    quoUrl: job.quoUrl,
-    slackUrl: job.placeHref,
-    leadName: job.title,
-    phone: job.phone,
-    email: null,
-    caseNumber: null,
-    summary: null,
-    owner: job.consultName || job.assignedName || null,
-    grade: null,
-    screenBy: null,
-    intakeBy: null,
-    textsLive: false,
-    textNext: null,
-    sequenceLabel: job.sequenceLabel,
-    agreementStatus: null,
-    agreementSent: null,
-    signingUrl: null,
-    intakeHref: null,
-    caseHref: null,
-    calls: 0,
-    texts: 0,
-    age: null,
-    cycle: "contact",
-    attention: false,
-    nextCallLabel: job.dueLabel,
-    callJobId: job.id,
-    callTag: job.assignedName || null,
-    textJobId: null,
-    reminderAt: null,
-    nextAction: [{ label: "Call", when: job.dueLabel, at: job.dueAt }],
-    nextActionAt: job.dueAt,
-    nextDayKey: "",
-    nextDayLabel: "",
-    entry: "New",
-  };
 }

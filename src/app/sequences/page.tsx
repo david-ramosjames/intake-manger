@@ -54,7 +54,11 @@ export default async function SequencesPage({
     params.callrail_sync === "done"
       ? `CallRail sync finished. Checked ${params.checked ?? "0"}, wrote ${params.written ?? "0"}, failed ${params.failed ?? "0"}.`
       : params.callrail_sync
-        ? `CallRail sync did not run: ${params.callrail_sync}`
+        ? params.callrail_sync.toLowerCase().includes("permission") ||
+            params.callrail_sync.toLowerCase().includes("forbidden") ||
+            params.callrail_sync.toLowerCase().includes("failed")
+          ? `CallRail sync failed: ${params.callrail_sync}`
+          : `CallRail sync did not run: ${params.callrail_sync}`
         : null;
 
   return (

@@ -2,6 +2,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import {
   callrailConfigured,
   callrailInteractionKind,
+  callrailTagNameMap,
   canonicalCallrailId,
   ensureCallrailTags,
   fingerprintCallrailTags,
@@ -412,7 +413,13 @@ async function syncReturnCalls(
   limit: number,
   catalog: Map<string, string>,
 ): Promise<{ checked: number; written: number; failed: number }> {
-  const calls = await listRecentInboundCalls(2);
+  let calls: Awaited<ReturnType<typeof listRecentInboundCalls>>;
+  try {
+    calls = await listRecentInboundCalls(2);
+  } catch (err) {
+    console.error("CallRail return-call list failed", err instanceof Error ? err.message : err);
+    return { checked: 0, written: 0, failed: 1 };
+  }
   let checked = 0;
   let written = 0;
   let failed = 0;
@@ -499,7 +506,14 @@ async function syncFormSubmissions(
   limit: number,
   catalog: Map<string, string>,
 ): Promise<{ checked: number; written: number; failed: number }> {
-  const forms = await listRecentFormSubmissions(2);
+  let forms: Awaited<ReturnType<typeof listRecentFormSubmissions>>;
+  try {
+    forms = await listRecentFormSubmissions(2);
+  } catch (err) {
+    // Form Tracking off or a key without form access returns 403 — do not abort call tagging.
+    console.error("CallRail form list failed", err instanceof Error ? err.message : err);
+    return { checked: 0, written: 0, failed: 1 };
+  }
   let checked = 0;
   let written = 0;
   let failed = 0;
@@ -597,7 +611,13 @@ export async function syncCallrailTagsNightly(
   if (!options.force && !inCallrailTagWindow()) return { skipped: "Outside the evening tag window." };
   if (!(await takeLock(supabase))) return { skipped: "Another tag sync is running." };
   try {
-    const catalog = await ensureCallrailTags(MANAGED);
+    let catalog: Map<string, string>;
+    try {
+      catalog = await ensureCallrailTags(MANAGED);
+    } catch (err) {
+      console.error("CallRail tag catalog ensure failed", err instanceof Error ? err.message : err);
+      catalog = await callrailTagNameMap();
+    }
     const leadLimit = options.force ? 50 : 30;
     const extraLimit = options.force ? 30 : 20;
     const leads = await syncLeadCalls(supabase, leadLimit, catalog);

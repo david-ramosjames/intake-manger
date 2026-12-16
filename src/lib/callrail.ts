@@ -70,7 +70,12 @@ export async function ensureCallrailTags(names: readonly string[]): Promise<Map<
       });
     } catch (err) {
       const message = err instanceof Error ? err.message : "";
-      if (!/already been taken|already exists|422|400/i.test(message)) throw err;
+      // Account tags need a CallRail admin key. Missing tags are skipped on write instead of aborting the sync.
+      if (/already been taken|already exists|422|400|403|Forbidden|do not have permission/i.test(message)) {
+        console.warn("CallRail did not create tag", name, message.slice(0, 160));
+        continue;
+      }
+      throw err;
     }
   }
   if (missing.length) map = await callrailTagNameMap();

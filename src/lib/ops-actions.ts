@@ -2623,21 +2623,30 @@ export async function saveCallrailTagSync(formData: FormData) {
 /** Runs the CallRail tag sync now, outside the evening window. */
 export async function runCallrailTagSyncNow() {
   await requireAdmin();
-  if (!callrailConfigured()) throw new Error("Set CALLRAIL_API_KEY and CALLRAIL_ACCOUNT_ID first.");
-  const result = await syncCallrailTagsNightly(createSupabaseServiceClient(), { force: true });
-  revalidatePath("/sequences");
-  if (result.skipped) {
-    redirect(`/sequences?callrail_sync=${encodeURIComponent(result.skipped)}`);
+  if (!callrailConfigured()) {
+    redirect(`/sequences?callrail_sync=${encodeURIComponent("Set CALLRAIL_API_KEY and CALLRAIL_ACCOUNT_ID first.")}`);
   }
-  const written =
-    (result.leads?.written ?? 0) + (result.returns?.written ?? 0) + (result.forms?.written ?? 0);
-  const failed =
-    (result.leads?.failed ?? 0) + (result.returns?.failed ?? 0) + (result.forms?.failed ?? 0);
-  const checked =
-    (result.leads?.checked ?? 0) + (result.returns?.checked ?? 0) + (result.forms?.checked ?? 0);
-  redirect(
-    `/sequences?callrail_sync=done&checked=${checked}&written=${written}&failed=${failed}`,
-  );
+  try {
+    const result = await syncCallrailTagsNightly(createSupabaseServiceClient(), { force: true });
+    revalidatePath("/sequences");
+    if (result.skipped) {
+      redirect(`/sequences?callrail_sync=${encodeURIComponent(result.skipped)}`);
+    }
+    const written =
+      (result.leads?.written ?? 0) + (result.returns?.written ?? 0) + (result.forms?.written ?? 0);
+    const failed =
+      (result.leads?.failed ?? 0) + (result.returns?.failed ?? 0) + (result.forms?.failed ?? 0);
+    const checked =
+      (result.leads?.checked ?? 0) + (result.returns?.checked ?? 0) + (result.forms?.checked ?? 0);
+    redirect(
+      `/sequences?callrail_sync=done&checked=${checked}&written=${written}&failed=${failed}`,
+    );
+  } catch (err) {
+    const raw = err instanceof Error ? err.message : "CallRail sync failed.";
+    const short = raw.replace(/^CallRail returned \d+:\s*/i, "").replace(/[{}"]/g, "").slice(0, 160);
+    revalidatePath("/sequences");
+    redirect(`/sequences?callrail_sync=${encodeURIComponent(short || "CallRail sync failed.")}`);
+  }
 }
 
 export async function syncCallrailCatalog() {

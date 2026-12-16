@@ -528,6 +528,7 @@ export async function setCallrailQualification(
   interactionId: string,
   status: CallrailQualification,
   lastWritten: CallrailQualification | null = null,
+  options: { allowDowngrade?: boolean } = {},
 ): Promise<SetCallrailQualificationResult> {
   const id = canonicalCallrailId(interactionId);
   if (!id || !callrailInteractionKind(id)) return "unchanged";
@@ -535,18 +536,19 @@ export async function setCallrailQualification(
   const payload = await callrail(`${path}?fields=lead_status`);
   const current = String(payload.lead_status ?? "");
   if (qualificationMatches(current, status)) return "unchanged";
-  // Thumbs are once per person. Later QUALIFIED NO / NL tags on a return or existing-client
-  // call must not flip a prior thumbs up down to not_a_lead.
+  // Thumbs are once per person. Later QUALIFIED NO tags must not flip a prior thumbs up — unless
+  // this is an explicit existing-client callback that should be thumbs down.
   if (
+    !options.allowDowngrade &&
     status === "not_a_lead" &&
     (current === "good_lead" || current === "previously_marked_good_lead")
   ) {
     return "preserved_up";
   }
   if (lastWritten == null) {
-    if (qualificationSet(current)) return "user_locked";
+    if (qualificationSet(current) && !(options.allowDowngrade && status === "not_a_lead")) return "user_locked";
   } else if (qualificationSet(current) && !qualificationMatches(current, lastWritten)) {
-    return "user_locked";
+    if (!(options.allowDowngrade && status === "not_a_lead")) return "user_locked";
   }
   try {
     await callrail(path, {

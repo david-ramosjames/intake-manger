@@ -160,6 +160,18 @@ export function returnCallTags(): string[] {
   return [QUALIFIED_NO, "NL: Return Call"];
 }
 
+export function existingClientTags(): string[] {
+  return [QUALIFIED_NO, "NL: Existing Client"];
+}
+
+/** Signed, promoted, or explicitly parked as an existing client — callbacks get Existing Client tags. */
+export function isExistingClientLead(lead: TagLead): boolean {
+  if (lead.caller_class === "existing_client") return true;
+  if (lead.signed_case) return true;
+  const status = String(lead.lead_status ?? "");
+  return status === "Signed" || status === "Promoted";
+}
+
 /** Qualified Yes is thumbs up. Qualified No is thumbs down. */
 export function qualificationForTags(tags: string[]): CallrailQualification | null {
   if (tags.includes(QUALIFIED_YES)) return "good_lead";
@@ -299,6 +311,7 @@ async function writeInteraction(
   fanout?: { phone?: string | null; phone_e164?: string | null; created_at?: string | null } | null,
   startedAt?: string | null,
   catalog?: Map<string, string>,
+  options: { allowQualDowngrade?: boolean } = {},
 ): Promise<boolean> {
   const id = canonicalCallrailId(interactionId);
   if (!id || !callrailInteractionKind(id)) return false;
@@ -322,7 +335,9 @@ async function writeInteraction(
 
   let nextQual = qualification;
   if (qualification) {
-    const qualResult = await setCallrailQualification(id, qualification, lastQual);
+    const qualResult = await setCallrailQualification(id, qualification, lastQual, {
+      allowDowngrade: options.allowQualDowngrade,
+    });
     if (qualResult === "user_locked") {
       await remember(supabase, id, leadId, desired, "user", null);
       return false;
@@ -422,10 +437,11 @@ async function syncReturnCalls(
   supabase: SupabaseClient,
   limit: number,
   catalog: Map<string, string>,
+  days = 2,
 ): Promise<{ checked: number; written: number; failed: number }> {
   let calls: Awaited<ReturnType<typeof listRecentInboundCalls>>;
   try {
-    calls = await listRecentInboundCalls(2);
+    calls = await listRecentInboundCalls(days);
   } catch (err) {
     console.error("CallRail return-call list failed", err instanceof Error ? err.message : err);
     return { checked: 0, written: 0, failed: 1 };
@@ -455,8 +471,35 @@ async function syncReturnCalls(
     const firstCall = canonicalCallrailId(first.callrail_call_id);
     const isOriginal = firstCall === call.id
       || (firstCall == null && Number.isFinite(firstAt) && Math.abs(started - firstAt) <= 15 * 60_000);
+    const existing = [...leads].reverse().find((lead) => isExistingClientLead(lead)) ?? null;
     checked += 1;
     try {
+      // Signed/promoted/existing-client callbacks: no new IM row, but the CallRail call still needs
+      // NL: Existing Client. Eligible by the call day, not the old lead's lead_date.
+      if (
+        !isOriginal &&
+        existing &&
+        Number.isFinite(firstAt) &&
+        started >= firstAt - 15 * 60_000
+      ) {
+        if (
+          await writeInteraction(
+            supabase,
+            call.id,
+            existing.id,
+            existingClientTags(),
+            "return",
+            "not_a_lead",
+            null,
+            call.startedAt,
+            catalog,
+            { allowQualDowngrade: true },
+          )
+        ) {
+          written += 1;
+        }
+        continue;
+      }
       if (
         !isOriginal &&
         Number.isFinite(firstAt) &&
@@ -545,10 +588,11 @@ async function syncFormSubmissions(
   supabase: SupabaseClient,
   limit: number,
   catalog: Map<string, string>,
+  days = 2,
 ): Promise<{ checked: number; written: number; failed: number }> {
   let forms: Awaited<ReturnType<typeof listRecentFormSubmissions>>;
   try {
-    forms = await listRecentFormSubmissions(2);
+    forms = await listRecentFormSubmissions(days);
   } catch (err) {
     // Form Tracking off or a key without form access returns 403 — do not abort call tagging.
     console.error("CallRail form list failed", err instanceof Error ? err.message : err);
@@ -576,16 +620,43 @@ async function syncFormSubmissions(
     if (!Number.isFinite(started)) continue;
     const first = leads[0];
     const firstAt = new Date(String(first.created_at ?? "")).getTime();
+    const existing = [...leads].reverse().find((lead) => isExistingClientLead(lead)) ?? null;
+    const nearOriginal = Math.abs(started - firstAt) <= 15 * 60_000 && leadSyncEligible(first);
     checked += 1;
     try {
       if (
+        !nearOriginal &&
+        existing &&
+        Number.isFinite(firstAt) &&
+        started >= firstAt - 15 * 60_000
+      ) {
+        if (
+          await writeInteraction(
+            supabase,
+            form.id,
+            existing.id,
+            existingClientTags(),
+            "return",
+            "not_a_lead",
+            null,
+            form.startedAt,
+            catalog,
+            { allowQualDowngrade: true },
+          )
+        ) {
+          written += 1;
+        }
+        continue;
+      }
+      if (
         Number.isFinite(firstAt) &&
         started >= firstAt - 15 * 60_000 &&
-        started - firstAt <= RETURN_CALL_WINDOW_MS
+        (nearOriginal || started - firstAt <= RETURN_CALL_WINDOW_MS)
       ) {
-        const nearOriginal = Math.abs(started - firstAt) <= 15 * 60_000 && leadSyncEligible(first);
         const tags = nearOriginal ? tagsForLead(first) : returnCallTags();
-        const qualification = qualificationForTags(tagsForLead(first));
+        const qualification = nearOriginal
+          ? qualificationForTags(tags)
+          : qualificationForTags(tagsForLead(first));
         if (
           await writeInteraction(
             supabase,
@@ -600,6 +671,13 @@ async function syncFormSubmissions(
           )
         ) {
           written += 1;
+          if (nearOriginal && !first.callrail_call_id) {
+            await supabase
+              .from("leads")
+              .update({ callrail_call_id: form.id })
+              .eq("id", first.id)
+              .is("callrail_call_id", null);
+          }
         }
         continue;
       }
@@ -623,10 +701,80 @@ async function syncFormSubmissions(
         )
       ) {
         written += 1;
+        if (!owner.callrail_call_id) {
+          await supabase
+            .from("leads")
+            .update({ callrail_call_id: form.id })
+            .eq("id", owner.id)
+            .is("callrail_call_id", null);
+        }
       }
     } catch (err) {
       failed += 1;
       console.error("CallRail form tags were not updated", form.id, err instanceof Error ? err.message : err);
+    }
+  }
+  return { checked, written, failed };
+}
+
+/** Form leads with no CallRail id yet — look up submissions by phone and write tags. */
+async function syncUnlinkedFormLeads(
+  supabase: SupabaseClient,
+  limit: number,
+  catalog: Map<string, string>,
+): Promise<{ checked: number; written: number; failed: number }> {
+  const { data, error } = await supabase
+    .from("leads")
+    .select(LEAD_COLUMNS)
+    .eq("arrival", "form")
+    .is("callrail_call_id", null)
+    .gte("created_at", CALLRAIL_SYNC_START_ISO)
+    .order("updated_at", { ascending: false })
+    .limit(80);
+  if (error) throw new Error(error.message);
+  let checked = 0;
+  let written = 0;
+  let failed = 0;
+  for (const lead of (data ?? []) as TagLead[]) {
+    if (written >= limit) break;
+    if (!leadSyncEligible(lead)) continue;
+    const phone = lead.phone_e164 || lead.phone || "";
+    if (!phone || sharedPhone(lead) || !lead.created_at) continue;
+    checked += 1;
+    try {
+      const startDate = dayOffset(lead.created_at, -1);
+      const endDate = dayOffset(lead.created_at, 2);
+      const forms = await listFormSubmissionsForPhone(phone, startDate, endDate);
+      const created = new Date(lead.created_at).getTime();
+      const match = forms.find((form) => {
+        const at = new Date(form.startedAt).getTime();
+        return Number.isFinite(at) && Math.abs(at - created) <= 30 * 60_000;
+      });
+      if (!match || !callrailSyncEligibleDay(match.startedAt)) continue;
+      const tags = tagsForLead(lead);
+      if (
+        await writeInteraction(
+          supabase,
+          match.id,
+          lead.id,
+          tags,
+          "lead",
+          qualificationForTags(tags),
+          lead,
+          match.startedAt,
+          catalog,
+        )
+      ) {
+        written += 1;
+        await supabase
+          .from("leads")
+          .update({ callrail_call_id: match.id })
+          .eq("id", lead.id)
+          .is("callrail_call_id", null);
+      }
+    } catch (err) {
+      failed += 1;
+      console.error("CallRail unlinked form tags were not updated", lead.id, err instanceof Error ? err.message : err);
     }
   }
   return { checked, written, failed };
@@ -660,10 +808,17 @@ export async function syncCallrailTagsNightly(
       catalog = await callrailTagNameMap();
     }
     const leadLimit = options.force ? 50 : 30;
-    const extraLimit = options.force ? 30 : 20;
+    const extraLimit = options.force ? 40 : 20;
+    const lookbackDays = options.force ? 3 : 2;
     const leads = await syncLeadCalls(supabase, leadLimit, catalog);
-    const returns = await syncReturnCalls(supabase, extraLimit, catalog);
-    const forms = await syncFormSubmissions(supabase, extraLimit, catalog);
+    const returns = await syncReturnCalls(supabase, extraLimit, catalog, lookbackDays);
+    const recentForms = await syncFormSubmissions(supabase, extraLimit, catalog, lookbackDays);
+    const unlinked = await syncUnlinkedFormLeads(supabase, options.force ? 20 : 10, catalog);
+    const forms = {
+      checked: recentForms.checked + unlinked.checked,
+      written: recentForms.written + unlinked.written,
+      failed: recentForms.failed + unlinked.failed,
+    };
     return { leads, returns, forms };
   } finally {
     await releaseLock(supabase);

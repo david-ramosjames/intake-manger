@@ -17,6 +17,8 @@ import {
 import { requireAdmin } from "@/lib/session";
 import { buttonQuiet } from "@/lib/ui";
 
+export const maxDuration = 300;
+
 type Step = {
   sequence: string;
   queue: string;

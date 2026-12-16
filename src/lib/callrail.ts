@@ -54,31 +54,20 @@ export async function callrailTagNameMap(): Promise<Map<string, string>> {
 }
 
 /**
- * Make sure managed tag names exist in CallRail before a write.
- * Missing tags are created at the account level. A name-already-taken response means the tag is already there.
+ * Resolve managed tag names against what CallRail already has.
+ * Account-level tag creates need an admin API key, so missing names are left out of writes instead of created here.
  */
 export async function ensureCallrailTags(names: readonly string[]): Promise<Map<string, string>> {
-  let map = await callrailTagNameMap();
+  const map = await callrailTagNameMap();
   const missing = [...new Set(names.map((name) => name.trim()).filter(Boolean))].filter(
     (name) => !map.has(name.toLowerCase()),
   );
-  for (const name of missing) {
-    try {
-      await callrail("/tags.json", {
-        method: "POST",
-        body: JSON.stringify({ name, tag_level: "account" }),
-      });
-    } catch (err) {
-      const message = err instanceof Error ? err.message : "";
-      // Account tags need a CallRail admin key. Missing tags are skipped on write instead of aborting the sync.
-      if (/already been taken|already exists|422|400|403|Forbidden|do not have permission/i.test(message)) {
-        console.warn("CallRail did not create tag", name, message.slice(0, 160));
-        continue;
-      }
-      throw err;
-    }
+  if (missing.length) {
+    console.warn(
+      "CallRail is missing tags; add them in CallRail if they should sync:",
+      missing.join(", "),
+    );
   }
-  if (missing.length) map = await callrailTagNameMap();
   return map;
 }
 

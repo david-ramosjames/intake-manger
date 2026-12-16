@@ -262,6 +262,14 @@ function sourceInSnippet(snippet: string, labeled: boolean): { source: string; t
   return { source: named, type: "" };
 }
 
+/** CallRail Slack cards name the tracker on the To: line, e.g. To: *Google My Business* +1512…. */
+export function callrailTrackerSource(text: string | null | undefined): string | null {
+  const match = (text ?? "").match(/To:\s*\*(?:<[^|>]*\|)?\s*([^*<>\n]+?)\s*>?\s*\*/i);
+  const name = match?.[1]?.replace(/\s+/g, " ").trim();
+  if (!name || name.length > 80) return null;
+  return name;
+}
+
 /** Read a Slack post or Quo transcript for where the lead came from. */
 export function leadSourceFromText(text: string | null | undefined): { source: string; type: SourceType | "" } | null {
   const body = text?.trim() ?? "";
@@ -269,6 +277,14 @@ export function leadSourceFromText(text: string | null | undefined): { source: s
   // Meta Form cards do not include a Source: line — the header is the source.
   if (/meta\s*form\s+lead/i.test(body) || /^meta\s*form\b/im.test(body)) {
     return sourceByName("Meta Form") ?? { source: "Meta Form", type: "Marketing" };
+  }
+  // CallRail cards: To: *Google My Business* is the marketing source.
+  const tracker = callrailTrackerSource(body);
+  if (tracker) {
+    const fromTracker = canonicalLeadSource(tracker);
+    if (fromTracker.type) return { source: fromTracker.source, type: fromTracker.type };
+    const named = sourceByName(tracker);
+    if (named) return named;
   }
   let labeled = true;
   for (const pattern of SOURCE_SNIPPETS) {
@@ -571,13 +587,6 @@ export function webLeadFacts(text: string | null | undefined): {
   };
 }
 
-function callrailTracker(text: string): string | null {
-  const match = text.match(/To:\s*\*(?:<[^|>]*\|)?\s*([^*<>\n]+?)\s*>?\s*\*/i);
-  const name = match?.[1]?.replace(/\s+/g, " ").trim();
-  if (!name || name.length > 80) return null;
-  return name;
-}
-
 export function listChannel(lead: {
   source_channel: string | null;
   case_detail?: string | null;
@@ -585,7 +594,7 @@ export function listChannel(lead: {
   const text = lead.case_detail ?? "";
   const web = webLeadFacts(text);
   if (web.source && /intake engine|new lead/i.test(text)) return "Landing page";
-  if (/callrail\.com/i.test(text)) return callrailTracker(text) ?? "CallRail";
+  if (/callrail\.com/i.test(text)) return callrailTrackerSource(text) ?? "CallRail";
   if (/meta\s*form/i.test(text)) return "Meta Form";
   if (/tiktok/i.test(text)) return "TikTok";
   if (/facebook lead/i.test(text)) return "Facebook";

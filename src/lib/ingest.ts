@@ -1,6 +1,6 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { enrollFollowUp } from "./followup";
-import { leadSourceFromText, looksLikePersonName, slackMessageUrl } from "./leads";
+import { callrailTrackerSource, leadSourceFromText, looksLikePersonName, slackMessageUrl } from "./leads";
 import { callrailCallId, languageForCallrailId, marketingSourceForCallrailId } from "./callrail";
 import { inferPreferredLanguage, type PreferredLanguage } from "./preferred-language";
 import { findSourceOption } from "./source-options";
@@ -44,7 +44,8 @@ async function languageForSlackLead(
 
 async function marketingForSlackLead(text: string, callId: string | null) {
   const fromText = leadSourceFromText(text);
-  const option = findSourceOption(fromText?.source ?? null);
+  const option =
+    findSourceOption(fromText?.source ?? null) ?? findSourceOption(callrailTrackerSource(text));
   if (option) return { source: option.source, type: option.type, category: option.category, callId };
   if (!callId) return null;
   return marketingSourceForCallrailId(callId);
@@ -145,7 +146,9 @@ export async function captureSlackMessage(supabase: SupabaseClient, event: Slack
   if (parsed.phoneE164) {
     const { data: openLeads } = await supabase
       .from("leads")
-      .select("id, signed_case, case_id, lead_status, lead_name, phone, email, summary, owner_name, quo_link, callrail_tags, callrail_call_id, lead_source, preferred_language, test")
+      .select(
+        "id, signed_case, case_id, lead_status, lead_name, phone, email, summary, owner_name, quo_link, callrail_tags, callrail_call_id, lead_source, source_type, source_category, case_detail, preferred_language, test",
+      )
       .eq("phone_e164", parsed.phoneE164)
       .order("created_at", { ascending: false })
       .limit(5);
@@ -167,6 +170,13 @@ export async function captureSlackMessage(supabase: SupabaseClient, event: Slack
       if (parsed.tags.length) {
         const current = Array.isArray(open.callrail_tags) ? (open.callrail_tags as string[]) : [];
         patch.callrail_tags = [...new Set([...current, ...parsed.tags])];
+      }
+      // Later CallRail Slack cards often arrive after the Quo note — keep the tracker text and fill blank marketing.
+      if (text && /callrail\.com|To:\s*\*/i.test(text)) {
+        const prior = String(open.case_detail ?? "");
+        if (!prior.includes(text.slice(0, 120))) {
+          patch.case_detail = `${prior}\n\n${text}`.trim().slice(0, 15000);
+        }
       }
       const spoken = await languageForSlackLead(text, parsed.summary);
       if (open.preferred_language !== "en" && open.preferred_language !== "es" && spoken.language) {

@@ -136,7 +136,10 @@ function callrailInteractionPath(id: string): string {
 }
 
 export function callrailCallId(text: string | null | undefined): string | null {
-  return canonicalCallrailId(text?.match(/event_id=(CAL[0-9a-f]+)/i)?.[1]);
+  const raw = text ?? "";
+  return canonicalCallrailId(
+    raw.match(/event_id=(CAL[0-9a-f]+)/i)?.[1] ?? raw.match(/\b(CAL[0-9a-f]{20,})\b/i)?.[1],
+  );
 }
 
 export function callrailFormId(text: string | null | undefined): string | null {

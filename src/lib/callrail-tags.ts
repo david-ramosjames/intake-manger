@@ -19,7 +19,7 @@ import { DATA_ERROR_CLASS, DATA_ERROR_TAG, EXCLUDED_CALLER_CLASSES, NON_LEAD_TAG
 import { milestoneDesired, milestoneQualified, milestoneSigned } from "./desired";
 import { isLostLeadReason, LOST_LEAD_REASONS } from "./funnel";
 import { officialCaseType } from "./leads";
-import { phoneTail } from "./phone";
+import { phoneTail, toE164 } from "./phone";
 import { isPracticeTestPhone } from "./test-phone";
 import { chicagoDay, chicagoParts } from "./time";
 import {
@@ -427,11 +427,12 @@ async function syncReturnCalls(
     if (written >= limit) break;
     if (!callrailSyncEligibleDay(call.startedAt)) continue;
     const tail = phoneTail(call.phone);
-    if (tail.length < 10 || SHARED_LINES.has(call.phone) || isPracticeTestPhone(call.phone)) continue;
+    const phoneE164 = toE164(call.phone) || (tail.length >= 10 ? `+1${tail}` : "");
+    if (tail.length < 10 || !phoneE164 || SHARED_LINES.has(phoneE164) || isPracticeTestPhone(phoneE164)) continue;
     const { data, error } = await supabase
       .from("leads")
       .select(LEAD_COLUMNS)
-      .eq("phone_e164", call.phone.startsWith("+") ? call.phone : `+1${tail}`)
+      .eq("phone_e164", phoneE164)
       .order("created_at", { ascending: true })
       .limit(20);
     if (error) throw new Error(error.message);
@@ -469,7 +470,36 @@ async function syncReturnCalls(
         }
         continue;
       }
-      if (isOriginal) continue;
+      // Original calls normally come from syncLeadCalls via callrail_call_id. When that id was never
+      // linked (Slack/Quo ingest miss), still tag from the CallRail call matched by phone + time.
+      if (isOriginal) {
+        if (!leadSyncEligible(first)) continue;
+        if (!firstCall) {
+          const { error: linkError } = await supabase
+            .from("leads")
+            .update({ callrail_call_id: call.id })
+            .eq("id", first.id)
+            .is("callrail_call_id", null);
+          if (!linkError) first.callrail_call_id = call.id;
+        }
+        const tags = tagsForLead(first);
+        if (
+          await writeInteraction(
+            supabase,
+            call.id,
+            first.id,
+            tags,
+            "lead",
+            qualificationForTags(tags),
+            first,
+            call.startedAt,
+            catalog,
+          )
+        ) {
+          written += 1;
+        }
+        continue;
+      }
       const owner =
         leads.find((lead) => canonicalCallrailId(lead.callrail_call_id) === call.id) ??
         [...leads].reverse().find((lead) => {
@@ -521,11 +551,12 @@ async function syncFormSubmissions(
     if (written >= limit) break;
     if (!callrailSyncEligibleDay(form.startedAt)) continue;
     const tail = phoneTail(form.phone);
-    if (tail.length < 10 || SHARED_LINES.has(form.phone) || isPracticeTestPhone(form.phone)) continue;
+    const phoneE164 = toE164(form.phone) || (tail.length >= 10 ? `+1${tail}` : "");
+    if (tail.length < 10 || !phoneE164 || SHARED_LINES.has(phoneE164) || isPracticeTestPhone(phoneE164)) continue;
     const { data, error } = await supabase
       .from("leads")
       .select(LEAD_COLUMNS)
-      .eq("phone_e164", form.phone.startsWith("+") ? form.phone : `+1${tail}`)
+      .eq("phone_e164", phoneE164)
       .order("created_at", { ascending: true })
       .limit(20);
     if (error) throw new Error(error.message);

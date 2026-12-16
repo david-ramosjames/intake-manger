@@ -100,13 +100,13 @@ export function consultationLabel(input: {
   return consultationWhen(input.consultation_date);
 }
 
+const consultationDateFormatter = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", timeZone: "UTC" });
+
 export function consultationWhen(value: string | null | undefined): string {
   if (!value) return "No consult";
   const [year, month, day] = value.slice(0, 10).split("-").map(Number);
   if (!year || !month || !day) return "No consult";
-  return new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", timeZone: "UTC" }).format(
-    new Date(Date.UTC(year, month - 1, day)),
-  );
+  return consultationDateFormatter.format(new Date(Date.UTC(year, month - 1, day)));
 }
 
 export function desiredWord(value: boolean | null | undefined): string {

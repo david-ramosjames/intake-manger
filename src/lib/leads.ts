@@ -59,6 +59,7 @@ export const LEAD_SOURCES: { source: string; type: SourceType }[] = [
   { source: "Law firm", type: "Referral" },
   { source: "Local Services", type: "Marketing" },
   { source: "Meta", type: "Marketing" },
+  { source: "Meta Form", type: "Marketing" },
   { source: "Neighbor", type: "Referral" },
   { source: "Nextdoor", type: "Marketing" },
   { source: "Previous client", type: "Repeat" },
@@ -98,9 +99,10 @@ const LEAD_SOURCE_ALIASES: Record<string, string> = {
   "microsoft ads": "Bing",
   "callrail": "Direct",
   "keyword": "Google",
-  "meta form": "Meta",
-  "meta lead": "Meta",
-  "meta ads": "Meta",
+  "meta form": "Meta Form",
+  "meta lead": "Meta Form",
+  "meta ads": "Meta Form",
+  meta: "Meta Form",
   "facebook ads": "Facebook",
   "fb ads": "Facebook",
   yelp: "Internet",
@@ -207,11 +209,13 @@ const SOURCE_PHRASES: { pattern: RegExp; source: string }[] = [
   { pattern: /google\s+my\s+business|\bgmb\b/i, source: "Google My Business" },
   { pattern: /google\s+maps|\bapple\s+maps\b/i, source: "Google Maps" },
   { pattern: /google/i, source: "Google" },
+  // Meta Form Slack cards say "META FORM LEAD TO CONTACT" — match before Facebook.
+  { pattern: /meta\s*form/i, source: "Meta Form" },
   { pattern: /facebook/i, source: "Facebook" },
   { pattern: /instagram/i, source: "Instagram" },
   { pattern: /tik\s*tok/i, source: "TikTok" },
   { pattern: /whats\s*app/i, source: "WhatsApp" },
-  { pattern: /\bmeta\b/i, source: "Meta" },
+  { pattern: /\bmeta\b/i, source: "Meta Form" },
   { pattern: /youtube/i, source: "YouTube" },
   { pattern: /nextdoor/i, source: "Nextdoor" },
   { pattern: /chatgpt|chat\s*gpt/i, source: "ChatGPT" },
@@ -262,6 +266,10 @@ function sourceInSnippet(snippet: string, labeled: boolean): { source: string; t
 export function leadSourceFromText(text: string | null | undefined): { source: string; type: SourceType | "" } | null {
   const body = text?.trim() ?? "";
   if (!body) return null;
+  // Meta Form cards do not include a Source: line — the header is the source.
+  if (/meta\s*form\s+lead/i.test(body) || /^meta\s*form\b/im.test(body)) {
+    return sourceByName("Meta Form") ?? { source: "Meta Form", type: "Marketing" };
+  }
   let labeled = true;
   for (const pattern of SOURCE_SNIPPETS) {
     pattern.lastIndex = 0;
@@ -272,6 +280,13 @@ export function leadSourceFromText(text: string | null | undefined): { source: s
       match = pattern.exec(body);
     }
     labeled = false;
+  }
+  // Whole-body phrases for cards that never use a Source: label.
+  for (const phrase of SOURCE_PHRASES) {
+    if (phrase.pattern.test(body)) {
+      const named = sourceByName(phrase.source);
+      if (named) return named;
+    }
   }
   return null;
 }
@@ -571,7 +586,7 @@ export function listChannel(lead: {
   const web = webLeadFacts(text);
   if (web.source && /intake engine|new lead/i.test(text)) return "Landing page";
   if (/callrail\.com/i.test(text)) return callrailTracker(text) ?? "CallRail";
-  if (/meta form/i.test(text)) return "Meta";
+  if (/meta\s*form/i.test(text)) return "Meta Form";
   if (/tiktok/i.test(text)) return "TikTok";
   if (/facebook lead/i.test(text)) return "Facebook";
   if (/whatsapp/i.test(text)) return "WhatsApp";

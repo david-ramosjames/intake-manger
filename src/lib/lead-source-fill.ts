@@ -63,18 +63,31 @@ async function saveSource(supabase: SupabaseClient, lead: SourceLead, patch: Sou
   return true;
 }
 
+function textCorpus(lead: SourceLead): string {
+  return [lead.summary, lead.case_detail, lead.source_note].filter(Boolean).join("\n");
+}
+
+/** Meta Form Slack cards beat a generic Facebook/Meta guess from CallRail or an old alias. */
+function preferMetaFormFromText(lead: SourceLead, current: SourcePatch | null): SourcePatch | null {
+  const fromText = patchFromKnown(leadSourceFromText(textCorpus(lead))?.source ?? null, lead);
+  if (!fromText || fromText.source !== "Meta Form") return current;
+  if (!current?.source) return fromText;
+  if (current.source === "Facebook" || current.source === "Meta" || current.source === "Meta Form") return fromText;
+  return current;
+}
+
 /** Fill a blank lead source from the Slack post or the Quo transcript, and set the matching bucket. */
 export async function fillLeadSources(supabase: SupabaseClient, leads: SourceLead[]): Promise<number> {
   const needText: SourceLead[] = [];
   let filled = 0;
   for (const lead of leads) {
-    const current = patchFromKnown(lead.lead_source, lead);
+    const current = preferMetaFormFromText(lead, patchFromKnown(lead.lead_source, lead));
     if (current?.source) {
       // Normalize a known source and fill blank type/category. Do not overwrite a staff type.
       if (await saveSource(supabase, lead, current)) filled += 1;
       continue;
     }
-    const local = leadSourceFromText([lead.summary, lead.case_detail, lead.source_note].filter(Boolean).join("\n"));
+    const local = leadSourceFromText(textCorpus(lead));
     const fromText = patchFromKnown(local?.source ?? null, lead);
     if (fromText?.source) {
       if (await saveSource(supabase, lead, fromText)) filled += 1;

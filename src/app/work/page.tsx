@@ -878,6 +878,7 @@ export default async function LeadListPage({
       leadId: row.lead.id,
     });
     const nextActionAt = nextActionMoment(nextAction);
+    const opened = formatQueueStamp(row.lead.created_at || row.lead.lead_date);
     return {
       id: row.lead.id,
       title: leadTitle(row.lead),
@@ -893,8 +894,8 @@ export default async function LeadListPage({
       accident: row.accident,
       when: receivedLabel(row.age),
       priority: row.priority ? PRIORITY_PLACE_LABEL[row.priority] : null,
-      openedLabel: formatQueueStamp(row.lead.created_at || row.lead.lead_date).label,
-      openedKey: formatQueueStamp(row.lead.created_at || row.lead.lead_date).key,
+      openedLabel: opened.label,
+      openedKey: opened.key,
       consulted: consultedChoice(row.lead),
       signedDate: (row.lead.date_signed || row.lead.signed_at || "").slice(0, 10),
       prioritySuggestion: row.lead.priority_suggestion,

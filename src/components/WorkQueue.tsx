@@ -1,6 +1,6 @@
 "use client";
 
-import { createContext, useActionState, useContext, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, useTransition, type MouseEvent, type ReactNode, type RefObject } from "react";
+import { createContext, memo, useActionState, useCallback, useContext, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, useTransition, type MouseEvent, type ReactNode, type RefObject } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { IdentityMark } from "@/components/IdentityMark";
@@ -389,47 +389,47 @@ export function WorkQueue({
   const [sort, setSort] = useState<{ column: SortColumn; dir: "asc" | "desc" } | null>({ column: "opened", dir: "desc" });
   const canLeave = useRef<() => boolean>(() => true);
   
-  function pick(id: string) {
-    if (id !== selectedId && !canLeave.current()) return;
+  const pick = useCallback((id: string, { selected, displayed, referral }: RowSelection) => {
+    if ((!selected || referral) && !canLeave.current()) return;
     setSelectedId(id);
-    if (id !== shownId) startOpening(() => setShownId(id));
-  }
+    if (!displayed) startOpening(() => setShownId(id));
+    if (referral) setReferralOpenId(id);
+  }, [startOpening]);
+
   function closeDrawer() {
     if (!canLeave.current()) return;
     setSelectedId("");
     setShownId("");
   }
-  function openFromRow(event: MouseEvent<HTMLTableRowElement>, id: string) {
-    const target = event.target;
-    if (target instanceof Element && target.closest("a, button, input, select, textarea, label")) return;
-    pick(id);
-  }
+
   const openRow = useRef<QueueRow | null>(null);
   const selectedFromList = rows.find((row) => row.id === selectedId) ?? null;
   if (selectedFromList) openRow.current = selectedFromList;
   const selected = selectedFromList ?? (selectedId && openRow.current?.id === selectedId ? openRow.current : null);
-  const phoneSearch = phoneTail(filtersNow.q).length >= 7;
-  const shown = rows
-    .filter((row) => phoneSearch || inArrivedRange(row.age, filtersNow.range))
-    .filter((row) => phoneSearch || matchesQueue(filtersNow.queue, row.cycle, row.attention))
-    .filter((row) => !nextDay || row.nextDayKey === nextDay)
-    .filter((row) => matchesSearch(row, filtersNow.q))
-    .filter((row) => !filtersNow.grade || gradeLabel(row) === filtersNow.grade)
-    .filter((row) => matchesPriorityFilter(priorityLabel(row), filtersNow.priority))
-    .filter((row) => !filtersNow.sourceType || sourceTypeLabel(row) === filtersNow.sourceType)
-    .filter((row) => !filtersNow.leadSource || leadSourceLabel(row) === filtersNow.leadSource)
-    .filter((row) => !filtersNow.screen || screenByLabel(row) === filtersNow.screen)
-    .filter((row) => !filtersNow.intake || intakeByLabel(row) === filtersNow.intake)
-    .filter((row) => !filters.type || columnValue(row, "type") === filters.type)
-    .filter((row) => !filters.stage || columnValue(row, "stage") === filters.stage)
-    .filter((row) => COLUMNS.every((column) => !filters[column.id] || columnValue(row, column.id) === filters[column.id]))
-    .sort((a, b) => {
-      if (!sort) return compareRecent(a, b);
-      const left = sortValue(a, sort.column);
-      const right = sortValue(b, sort.column);
-      const compared = left < right ? -1 : left > right ? 1 : 0;
-      return sort.dir === "asc" ? compared : -compared;
-    });
+  const shown = useMemo(() => {
+    const phoneSearch = phoneTail(filtersNow.q).length >= 7;
+    return rows
+      .filter((row) => phoneSearch || inArrivedRange(row.age, filtersNow.range))
+      .filter((row) => phoneSearch || matchesQueue(filtersNow.queue, row.cycle, row.attention))
+      .filter((row) => !nextDay || row.nextDayKey === nextDay)
+      .filter((row) => matchesSearch(row, filtersNow.q))
+      .filter((row) => !filtersNow.grade || gradeLabel(row) === filtersNow.grade)
+      .filter((row) => matchesPriorityFilter(priorityLabel(row), filtersNow.priority))
+      .filter((row) => !filtersNow.sourceType || sourceTypeLabel(row) === filtersNow.sourceType)
+      .filter((row) => !filtersNow.leadSource || leadSourceLabel(row) === filtersNow.leadSource)
+      .filter((row) => !filtersNow.screen || screenByLabel(row) === filtersNow.screen)
+      .filter((row) => !filtersNow.intake || intakeByLabel(row) === filtersNow.intake)
+      .filter((row) => !filters.type || columnValue(row, "type") === filters.type)
+      .filter((row) => !filters.stage || columnValue(row, "stage") === filters.stage)
+      .filter((row) => COLUMNS.every((column) => !filters[column.id] || columnValue(row, column.id) === filters[column.id]))
+      .sort((a, b) => {
+        if (!sort) return compareRecent(a, b);
+        const left = sortValue(a, sort.column);
+        const right = sortValue(b, sort.column);
+        const compared = left < right ? -1 : left > right ? 1 : 0;
+        return sort.dir === "asc" ? compared : -compared;
+      });
+  }, [rows, filtersNow, filters, nextDay, sort]);
 
   const opening = Boolean(selected && selected.id !== shownId);
 
@@ -526,79 +526,13 @@ export function WorkQueue({
           </thead>
           <tbody className="[&_td]:align-top">
             {shown.map((row) => (
-              <tr
+              <WorkTableRow
                 key={row.id}
-                onClick={(event) => openFromRow(event, row.id)}
-                aria-selected={row.id === selectedId}
-                aria-busy={opening && row.id === selectedId}
-                className={`cursor-pointer border-b border-slate-100 last:border-0 ${
-                  row.id === selectedId ? "bg-brand/10" : row.entry === "New" ? "bg-slate-100 hover:bg-slate-200/80" : "bg-white hover:bg-slate-50"
-                } ${row.stageStripe}`}
-              >
-                <td className="px-2 py-2 whitespace-pre-line leading-tight text-slate-700">{row.openedLabel}</td>
-                <td className="px-2 py-2">
-                  <div className="flex items-start gap-1.5">
-                    <LanguageFlag leadId={row.id} value={row.preferredLanguage} />
-                    <button
-                      type="button"
-                      onClick={() => pick(row.id)}
-                      className="inline-flex min-w-0 items-center gap-1 text-left text-sm font-medium text-navy hover:underline"
-                    >
-                      {row.title}
-                      <IdentityMark status={row.identityStatus} />
-                    </button>
-                  </div>
-                  <p className="mt-0.5 text-slate-500">{phoneLabel(row.phone)}</p>
-                  {row.samePhone.length > 0 ? (
-                    <p className="mt-0.5 text-slate-500">{row.samePhone.length + 1} records, same phone</p>
-                  ) : null}
-                  {row.closeSuggestion && !parkedNonLead(row) && row.cycle !== "closed" ? (
-                    <p className="mt-0.5 font-medium text-orange-800">Suggested close: {CLOSE_SUGGESTION_LABEL[row.closeSuggestion]}</p>
-                  ) : null}
-                </td>
-                <td className="px-2 py-2 text-center">
-                  <span className={`inline-flex rounded-full px-2 py-0.5 font-medium leading-tight ${row.stageClassName}`}>
-                    {row.label}
-                  </span>
-                  {row.referralSent ? (
-                    <p className="mt-1 text-[11px] font-medium text-emerald-800">Referral sent</p>
-                  ) : row.referralDeclined ? null : row.label === "Declined" ? (
-                    <p className="mt-1 text-[11px] font-medium text-slate-500">Not referred</p>
-                  ) : !parkedNonLead(row) && row.cycle !== "closed" && (row.nonPi || row.tags.includes("DEC: Referred")) ? (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (!canLeave.current()) return;
-                        pick(row.id);
-                        setReferralOpenId(row.id);
-                      }}
-                      className="mt-1 cursor-pointer rounded px-1 text-[11px] font-medium text-orange-800 underline transition-colors hover:bg-orange-100"
-                    >
-                      Send referral
-                    </button>
-                  ) : null}
-                </td>
-                <td className="px-2 py-2 text-slate-800">
-                  <ActionLines lines={row.nextAction} />
-                </td>
-                <td className="px-2 py-2">
-                  <TypeValue value={columnValue(row, "type")} />
-                </td>
-                <td className="px-2 py-2 text-center text-slate-700">{row.consultWhen}</td>
-                <td className="px-1 py-2 text-center">
-                  <DecisionValue value={row.qualifiedLabel} />
-                </td>
-                <td className="px-1 py-2 text-center">
-                  <DecisionValue value={row.desired} />
-                </td>
-                <td className="px-2 py-2 text-center text-slate-700">{row.lastLabel}</td>
-                <td className="px-1 py-2 text-center">
-                  <TextAutomation row={row} />
-                </td>
-                <td className="px-2 py-2 text-center">
-                  <RowLinks quoUrl={row.quoUrl} slackUrl={row.slackUrl} />
-                </td>
-              </tr>
+                row={row}
+                selected={row.id === selectedId}
+                displayed={row.id === shownId}
+                onPick={pick}
+              />
             ))}
             {shown.length === 0 ? (
               <tr>
@@ -634,13 +568,107 @@ export function WorkQueue({
   );
 }
 
+type RowSelection = { selected: boolean; displayed: boolean; referral?: boolean };
+
+// Keep every matching row mounted. Only the previous and next selections need to redraw on a drawer change.
+const WorkTableRow = memo(function WorkTableRow({
+  row,
+  selected,
+  displayed,
+  onPick,
+}: {
+  row: QueueRow;
+  selected: boolean;
+  displayed: boolean;
+  onPick: (id: string, selection: RowSelection) => void;
+}) {
+  function openFromRow(event: MouseEvent<HTMLTableRowElement>) {
+    const target = event.target;
+    if (target instanceof Element && target.closest("a, button, input, select, textarea, label")) return;
+    onPick(row.id, { selected, displayed });
+  }
+
+  return (
+    <tr
+      onClick={openFromRow}
+      aria-selected={selected}
+      aria-busy={selected && !displayed}
+      className={`cursor-pointer border-b border-slate-100 last:border-0 ${
+        selected ? "bg-brand/10" : row.entry === "New" ? "bg-slate-100 hover:bg-slate-200/80" : "bg-white hover:bg-slate-50"
+      } ${row.stageStripe}`}
+    >
+      <td className="px-2 py-2 whitespace-pre-line leading-tight text-slate-700">{row.openedLabel}</td>
+      <td className="px-2 py-2">
+        <div className="flex items-start gap-1.5">
+          <LanguageFlag leadId={row.id} value={row.preferredLanguage} />
+          <button
+            type="button"
+            onClick={() => onPick(row.id, { selected, displayed })}
+            className="inline-flex min-w-0 items-center gap-1 text-left text-sm font-medium text-navy hover:underline"
+          >
+            {row.title}
+            <IdentityMark status={row.identityStatus} />
+          </button>
+        </div>
+        <p className="mt-0.5 text-slate-500">{phoneLabel(row.phone)}</p>
+        {row.samePhone.length > 0 ? (
+          <p className="mt-0.5 text-slate-500">{row.samePhone.length + 1} records, same phone</p>
+        ) : null}
+        {row.closeSuggestion && !parkedNonLead(row) && row.cycle !== "closed" ? (
+          <p className="mt-0.5 font-medium text-orange-800">Suggested close: {CLOSE_SUGGESTION_LABEL[row.closeSuggestion]}</p>
+        ) : null}
+      </td>
+      <td className="px-2 py-2 text-center">
+        <span className={`inline-flex rounded-full px-2 py-0.5 font-medium leading-tight ${row.stageClassName}`}>
+          {row.label}
+        </span>
+        {row.referralSent ? (
+          <p className="mt-1 text-[11px] font-medium text-emerald-800">Referral sent</p>
+        ) : row.referralDeclined ? null : row.label === "Declined" ? (
+          <p className="mt-1 text-[11px] font-medium text-slate-500">Not referred</p>
+        ) : !parkedNonLead(row) && row.cycle !== "closed" && (row.nonPi || row.tags.includes("DEC: Referred")) ? (
+          <button
+            type="button"
+            onClick={() => onPick(row.id, { selected, displayed, referral: true })}
+            className="mt-1 cursor-pointer rounded px-1 text-[11px] font-medium text-orange-800 underline transition-colors hover:bg-orange-100"
+          >
+            Send referral
+          </button>
+        ) : null}
+      </td>
+      <td className="px-2 py-2 text-slate-800">
+        <ActionLines lines={row.nextAction} />
+      </td>
+      <td className="px-2 py-2">
+        <TypeValue value={columnValue(row, "type")} />
+      </td>
+      <td className="px-2 py-2 text-center text-slate-700">{row.consultWhen}</td>
+      <td className="px-1 py-2 text-center">
+        <DecisionValue value={row.qualifiedLabel} />
+      </td>
+      <td className="px-1 py-2 text-center">
+        <DecisionValue value={row.desired} />
+      </td>
+      <td className="px-2 py-2 text-center text-slate-700">{row.lastLabel}</td>
+      <td className="px-1 py-2 text-center">
+        <TextAutomation row={row} />
+      </td>
+      <td className="px-2 py-2 text-center">
+        <RowLinks quoUrl={row.quoUrl} slackUrl={row.slackUrl} />
+      </td>
+    </tr>
+  );
+});
+
 function NextDayHead({ rows, day, onChange }: { rows: QueueRow[]; day: string; onChange: (day: string) => void }) {
   const [open, setOpen] = useState(false);
-  const days = new Map<string, string>();
-  for (const row of rows) {
-    if (row.nextDayKey) days.set(row.nextDayKey, row.nextDayLabel);
-  }
-  const options = [...days.entries()].sort((a, b) => a[0].localeCompare(b[0]));
+  const options = useMemo(() => {
+    const days = new Map<string, string>();
+    for (const row of rows) {
+      if (row.nextDayKey) days.set(row.nextDayKey, row.nextDayLabel);
+    }
+    return [...days.entries()].sort((a, b) => a[0].localeCompare(b[0]));
+  }, [rows]);
   const pick = (value: string) => {
     onChange(value);
     setOpen(false);
@@ -696,11 +724,12 @@ function HeadSort({
   onChange: (value: string) => void;
 }) {
   const [open, setOpen] = useState(false);
-  const present = rows.map((row) => columnValue(row, column)).filter((value) => value && value !== "—");
-  const values =
-    column === "type"
+  const values = useMemo(() => {
+    const present = rows.map((row) => columnValue(row, column)).filter((value) => value && value !== "—");
+    return column === "type"
       ? [...PI_CASE_TYPES, ...present.filter((value) => !PI_CASE_TYPES.includes(value as (typeof PI_CASE_TYPES)[number]))]
       : [...new Set(present)].sort();
+  }, [rows, column]);
   const recent = column === "last" || column === "consult";
   const sortedHere = sort?.column === column;
   const pick = (value: string) => {

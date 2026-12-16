@@ -2,29 +2,97 @@ import { DEFAULT_WORK_HOURS, type WorkHours } from "@/lib/sequences";
 
 const ZONE = "America/Chicago";
 
+// Reuse the fixed locale and time zone options across rows. Only construct formatters this route uses.
+function lazyFormatter(locale: string, options: Intl.DateTimeFormatOptions) {
+  let instance: Intl.DateTimeFormat | undefined;
+  return () => (instance ??= new Intl.DateTimeFormat(locale, options));
+}
+
+const getQueueDateFormatter = lazyFormatter("en-US", {
+  timeZone: "UTC",
+  month: "short",
+  day: "numeric",
+  year: "numeric",
+});
+
+const getQueueTimeFormatter = lazyFormatter("en-US", {
+  timeZone: ZONE,
+  month: "short",
+  day: "numeric",
+  year: "numeric",
+  hour: "numeric",
+  minute: "2-digit",
+});
+
+const getChicagoTimeFormatter = lazyFormatter("en-US", {
+  timeZone: ZONE,
+  weekday: "short",
+  month: "short",
+  day: "numeric",
+  hour: "numeric",
+  minute: "2-digit",
+  timeZoneName: "short",
+});
+
+const getShortCallDayFormatter = lazyFormatter("en-US", {
+  timeZone: ZONE,
+  weekday: "short",
+  month: "short",
+  day: "numeric",
+});
+
+const getCallTimeFormatter = lazyFormatter("en-US", {
+  timeZone: ZONE,
+  hour: "numeric",
+  minute: "2-digit",
+});
+
+const getLongCallDayFormatter = lazyFormatter("en-US", {
+  timeZone: ZONE,
+  weekday: "long",
+  month: "short",
+  day: "numeric",
+});
+
+const getChicagoDayFormatter = lazyFormatter("en-CA", {
+  timeZone: ZONE,
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit",
+});
+
+const getLocalTimePartsFormatter = lazyFormatter("en-US", {
+  timeZone: ZONE,
+  hourCycle: "h23",
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit",
+  hour: "2-digit",
+  minute: "2-digit",
+});
+
+const getChicagoPartsFormatter = lazyFormatter("en-US", {
+  timeZone: ZONE,
+  hourCycle: "h23",
+  weekday: "short",
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit",
+  hour: "2-digit",
+  minute: "2-digit",
+});
+
 /** Arrival stamp for the work-queue date column. A date-only value has no clock time. */
 export function formatQueueStamp(value: string | null | undefined): { label: string; key: string } {
   if (!value) return { label: "—", key: "" };
   if (/^\d{4}-\d{2}-\d{2}$/.test(value)) {
     const [year, month, day] = value.split("-").map(Number);
-    const label = new Intl.DateTimeFormat("en-US", {
-      timeZone: "UTC",
-      month: "short",
-      day: "numeric",
-      year: "numeric",
-    }).format(new Date(Date.UTC(year, month - 1, day)));
+    const label = getQueueDateFormatter().format(new Date(Date.UTC(year, month - 1, day)));
     return { label, key: value };
   }
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return { label: "—", key: "" };
-  const parts = new Intl.DateTimeFormat("en-US", {
-    timeZone: ZONE,
-    month: "short",
-    day: "numeric",
-    year: "numeric",
-    hour: "numeric",
-    minute: "2-digit",
-  }).formatToParts(date);
+  const parts = getQueueTimeFormatter().formatToParts(date);
   const pick = (type: string) => parts.find((part) => part.type === type)?.value ?? "";
   const label = `${pick("month")} ${pick("day")}, ${pick("year")}\n${pick("hour")}:${pick("minute")} ${pick("dayPeriod")}`.replace("  ", " ");
   return { label, key: date.toISOString() };
@@ -34,15 +102,7 @@ export function formatChicago(value: string | null | undefined): string {
   if (!value) return "—";
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return "—";
-  return new Intl.DateTimeFormat("en-US", {
-    timeZone: ZONE,
-    weekday: "short",
-    month: "short",
-    day: "numeric",
-    hour: "numeric",
-    minute: "2-digit",
-    timeZoneName: "short",
-  }).format(date);
+  return getChicagoTimeFormatter().format(date);
 }
 
 function callDayLabel(date: Date): string {
@@ -50,12 +110,7 @@ function callDayLabel(date: Date): string {
   const today = chicagoDay(new Date());
   if (day === today) return "Today";
   if (day === shiftDay(today, 1)) return "Tomorrow";
-  const parts = new Intl.DateTimeFormat("en-US", {
-    timeZone: ZONE,
-    weekday: "short",
-    month: "short",
-    day: "numeric",
-  }).formatToParts(date);
+  const parts = getShortCallDayFormatter().formatToParts(date);
   const pick = (type: string) => parts.find((part) => part.type === type)?.value ?? "";
   return `${pick("weekday")} ${pick("month")} ${pick("day")}`;
 }
@@ -76,11 +131,7 @@ export function formatCallWhen(value: string | null | undefined): string {
   if (!value) return "No call";
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return "No call";
-  const time = new Intl.DateTimeFormat("en-US", {
-    timeZone: ZONE,
-    hour: "numeric",
-    minute: "2-digit",
-  }).format(date);
+  const time = getCallTimeFormatter().format(date);
   return `${callDayLabel(date)} ${time}`;
 }
 
@@ -101,12 +152,7 @@ export function formatCallDayHeading(value: string | null | undefined): string {
   if (Number.isNaN(date.getTime())) return "";
   const relative = callDayLabel(date);
   if (relative === "Today" || relative === "Tomorrow") return relative;
-  return new Intl.DateTimeFormat("en-US", {
-    timeZone: ZONE,
-    weekday: "long",
-    month: "short",
-    day: "numeric",
-  }).format(date);
+  return getLongCallDayFormatter().format(date);
 }
 
 /** Calendar day for the next-action filter. Today and Tomorrow stay words. */
@@ -124,12 +170,7 @@ function shiftDay(day: string, days: number): string {
 }
 
 export function chicagoDay(value: string | Date): string {
-  return new Intl.DateTimeFormat("en-CA", {
-    timeZone: ZONE,
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  }).format(value instanceof Date ? value : new Date(value));
+  return getChicagoDayFormatter().format(value instanceof Date ? value : new Date(value));
 }
 
 export function chicagoLocalInput(iso: string | null | undefined): string {
@@ -151,15 +192,7 @@ export function chicagoLocalToIso(value: string): string {
   const hour = Number(match[4]);
   const minute = Number(match[5]);
   const utcGuess = Date.UTC(year, month - 1, day, hour, minute);
-  const parts = new Intl.DateTimeFormat("en-US", {
-    timeZone: ZONE,
-    hourCycle: "h23",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-  }).formatToParts(new Date(utcGuess));
+  const parts = getLocalTimePartsFormatter().formatToParts(new Date(utcGuess));
   const pick = (type: string) => Number(parts.find((part) => part.type === type)?.value);
   const shown = Date.UTC(pick("year"), pick("month") - 1, pick("day"), pick("hour"), pick("minute"));
   return new Date(utcGuess - (shown - utcGuess)).toISOString();
@@ -168,16 +201,7 @@ export function chicagoLocalToIso(value: string): string {
 export type ChicagoParts = { year: number; month: number; day: number; hour: number; minute: number; dow: number };
 
 export function chicagoParts(date: Date): ChicagoParts {
-  const parts = new Intl.DateTimeFormat("en-US", {
-    timeZone: "America/Chicago",
-    hourCycle: "h23",
-    weekday: "short",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-  }).formatToParts(date);
+  const parts = getChicagoPartsFormatter().formatToParts(date);
   const pick = (type: string) => parts.find((part) => part.type === type)?.value ?? "";
   const weekday = pick("weekday");
   const dow = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"].indexOf(weekday);

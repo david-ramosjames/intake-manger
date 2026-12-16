@@ -512,7 +512,7 @@ export async function pushCallrailTags(
 }
 
 export type CallrailQualification = "good_lead" | "not_a_lead";
-export type SetCallrailQualificationResult = "written" | "unchanged" | "user_locked";
+export type SetCallrailQualificationResult = "written" | "unchanged" | "user_locked" | "preserved_up";
 
 function qualificationMatches(current: string, status: CallrailQualification): boolean {
   if (status === "good_lead") return current === "good_lead" || current === "previously_marked_good_lead";
@@ -535,6 +535,14 @@ export async function setCallrailQualification(
   const payload = await callrail(`${path}?fields=lead_status`);
   const current = String(payload.lead_status ?? "");
   if (qualificationMatches(current, status)) return "unchanged";
+  // Thumbs are once per person. Later QUALIFIED NO / NL tags on a return or existing-client
+  // call must not flip a prior thumbs up down to not_a_lead.
+  if (
+    status === "not_a_lead" &&
+    (current === "good_lead" || current === "previously_marked_good_lead")
+  ) {
+    return "preserved_up";
+  }
   if (lastWritten == null) {
     if (qualificationSet(current)) return "user_locked";
   } else if (qualificationSet(current) && !qualificationMatches(current, lastWritten)) {

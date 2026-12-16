@@ -327,7 +327,11 @@ async function writeInteraction(
       await remember(supabase, id, leadId, desired, "user", null);
       return false;
     }
-    if (fanout) await applyQualificationToLeadInteractions(supabase, fanout, leadId, qualification, names);
+    if (qualResult === "preserved_up") nextQual = "good_lead";
+    const fanoutQual = nextQual ?? qualification;
+    if (fanout && fanoutQual) {
+      await applyQualificationToLeadInteractions(supabase, fanout, leadId, fanoutQual, names);
+    }
   } else {
     nextQual = lastQual;
   }

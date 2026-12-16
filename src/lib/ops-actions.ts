@@ -1520,24 +1520,36 @@ export async function markNotALead(leadId: string) {
   revalidatePath("/queues");
 }
 
+function referralCallerClass(area: string, caseType: string | null | undefined): string | null {
+  if (officialCaseType(caseType) === "Non-PI Legal Matter") return "non_pi";
+  // A PI case referred under misc/medmal/etc. stays a PI type — do not stamp non_pi or CallRail gets DEC: Non-PI.
+  if (isPiCaseType(caseType)) return null;
+  return area !== "personal_injury" ? "non_pi" : null;
+}
+
 export async function markReferralOpportunity(leadId: string, formData: FormData) {
   const { supabase, email } = await requireStaff();
   const area = text(formData, "practice_area");
   if (!isPracticeArea(area)) throw new Error("Choose the legal practice area.");
   const outside = area !== "personal_injury";
-  const { data: current } = await supabase.from("leads").select("callrail_tags").eq("id", leadId).maybeSingle();
+  const { data: current } = await supabase
+    .from("leads")
+    .select("callrail_tags, case_type")
+    .eq("id", leadId)
+    .maybeSingle();
+  const nonPiMatter = !isPiCaseType(current?.case_type) && (outside || officialCaseType(current?.case_type) === "Non-PI Legal Matter");
   const tags = ((current?.callrail_tags as string[] | null) ?? []).filter((tag) => tag !== "QUALIFIED YES" && tag !== "NQ: Non-PI Legal Matter");
-  if (outside) {
+  if (nonPiMatter) {
     if (!tags.includes("QUALIFIED NO")) tags.push("QUALIFIED NO");
     if (!tags.includes("DEC: Non-PI Legal Matter")) tags.push("DEC: Non-PI Legal Matter");
   }
   const patch: { practice_area: string; referral_opportunity: boolean; caller_class: string | null; close_suggestion: null; qualified?: boolean; callrail_tags?: string[] } = {
     practice_area: area,
     referral_opportunity: true,
-    caller_class: outside ? "non_pi" : null,
+    caller_class: referralCallerClass(area, current?.case_type),
     close_suggestion: null,
   };
-  if (outside) {
+  if (nonPiMatter) {
     patch.qualified = false;
     patch.callrail_tags = tags;
   }
@@ -1691,7 +1703,6 @@ export async function sendReferral(leadId: string, formData: FormData): Promise<
   if (!sent.ok) return { error: `${sent.error} The lead is still open.` };
 
   const note = text(formData, "note");
-  const outside = area !== "personal_injury";
   const threadTs = slackThreadParent(lead);
   const guideLabel = "Property damage guide";
   const { error: updateError } = await supabase
@@ -1704,7 +1715,7 @@ export async function sendReferral(leadId: string, formData: FormData): Promise<
       close_suggestion: null,
       practice_area: area,
       referral_opportunity: true,
-      caller_class: outside ? "non_pi" : null,
+      caller_class: referralCallerClass(area, lead.case_type),
       ...(lead.slack_thread_ts || !threadTs ? {} : { slack_thread_ts: threadTs }),
     })
     .eq("id", leadId);
@@ -1856,7 +1867,6 @@ export async function markReferralAlreadySent(leadId: string, formData: FormData
   };
   const gaps = closeGaps(stamped, "declined");
   if (gaps.length) return { error: referralBlockMessage(gaps), gaps };
-  const outside = area !== "personal_injury";
   const { error: updateError } = await supabase
     .from("leads")
     .update({
@@ -1867,7 +1877,7 @@ export async function markReferralAlreadySent(leadId: string, formData: FormData
       close_suggestion: null,
       practice_area: area,
       referral_opportunity: true,
-      caller_class: outside ? "non_pi" : null,
+      caller_class: referralCallerClass(area, lead.case_type),
       text_sequence_status: "stopped",
       text_next_at: null,
     })

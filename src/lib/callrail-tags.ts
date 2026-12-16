@@ -18,7 +18,7 @@ import {
 import { DATA_ERROR_CLASS, DATA_ERROR_TAG, EXCLUDED_CALLER_CLASSES, NON_LEAD_TAG, type ExcludedCallerClass } from "./caller-class";
 import { milestoneDesired, milestoneQualified, milestoneSigned } from "./desired";
 import { isLostLeadReason, LOST_LEAD_REASONS } from "./funnel";
-import { officialCaseType } from "./leads";
+import { isPiCaseType, officialCaseType } from "./leads";
 import { phoneTail, toE164 } from "./phone";
 import { isPracticeTestPhone } from "./test-phone";
 import { chicagoDay, chicagoParts } from "./time";
@@ -94,9 +94,16 @@ function lostTag(reason: string): string | null {
   return `L: ${LOST_LEAD_REASONS[reason]}`;
 }
 
+/** True Non-PI matter — not a PI case that was only referred under a non-PI practice area. */
+function isNonPiMatter(lead: TagLead): boolean {
+  const caseType = officialCaseType(lead.case_type);
+  if (caseType === "Non-PI Legal Matter") return true;
+  if (isPiCaseType(lead.case_type)) return false;
+  return lead.caller_class === "non_pi";
+}
+
 function declineTag(lead: TagLead): string | null {
-  const nonPi = officialCaseType(lead.case_type) === "Non-PI Legal Matter" || lead.caller_class === "non_pi";
-  if (nonPi) return "DEC: Non-PI Legal Matter";
+  if (isNonPiMatter(lead)) return "DEC: Non-PI Legal Matter";
   if (lead.desired_case !== false && !lead.decline_reason) return null;
   const selected = selectedDecline(lead.callrail_tags ?? []);
   if (selected) return selected;
@@ -123,8 +130,7 @@ export function tagsForLead(lead: TagLead): string[] {
     if (qualified === false) tags.push(QUALIFIED_NO);
   }
 
-  const caseType = officialCaseType(lead.case_type) ?? lead.case_type;
-  if (caseType === "Non-PI Legal Matter" || lead.caller_class === "non_pi") {
+  if (isNonPiMatter(lead)) {
     if (!tags.includes("DEC: Non-PI Legal Matter")) tags.push("DEC: Non-PI Legal Matter");
   } else {
     const typeTag = injuryTagForCaseType(lead.case_type);

@@ -23,14 +23,99 @@ async function callrail(path: string, init?: RequestInit) {
 }
 
 export async function fetchCallrailTags(): Promise<{ id: string; name: string }[]> {
-  const payload = await callrail("/tags.json");
-  const list = Array.isArray(payload.tags) ? payload.tags : [];
-  return list
-    .map((tag) => {
+  const tags: { id: string; name: string }[] = [];
+  for (let page = 1; page <= 20; page += 1) {
+    const params = new URLSearchParams({
+      per_page: "100",
+      page: String(page),
+    });
+    const payload = await callrail(`/tags.json?${params.toString()}`);
+    const list = Array.isArray(payload.tags) ? payload.tags : [];
+    for (const tag of list) {
       const row = tag as { id?: string | number; name?: string };
-      return { id: String(row.id ?? ""), name: String(row.name ?? "").trim() };
-    })
-    .filter((tag) => tag.name);
+      const name = String(row.name ?? "").trim();
+      const id = String(row.id ?? "");
+      if (name) tags.push({ id, name });
+    }
+    const total = Number(payload.total_pages ?? page);
+    if (page >= total || list.length === 0) break;
+  }
+  return tags;
+}
+
+/** Exact CallRail tag names, keyed lowercase, so a push can reuse an existing tag instead of creating a duplicate. */
+export async function callrailTagNameMap(): Promise<Map<string, string>> {
+  const map = new Map<string, string>();
+  for (const tag of await fetchCallrailTags()) {
+    const key = tag.name.toLowerCase();
+    if (!map.has(key)) map.set(key, tag.name);
+  }
+  return map;
+}
+
+/**
+ * Make sure managed tag names exist in CallRail before a write.
+ * Missing tags are created at the account level. A name-already-taken response means the tag is already there.
+ */
+export async function ensureCallrailTags(names: readonly string[]): Promise<Map<string, string>> {
+  let map = await callrailTagNameMap();
+  const missing = [...new Set(names.map((name) => name.trim()).filter(Boolean))].filter(
+    (name) => !map.has(name.toLowerCase()),
+  );
+  for (const name of missing) {
+    try {
+      await callrail("/tags.json", {
+        method: "POST",
+        body: JSON.stringify({ name, tag_level: "account" }),
+      });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : "";
+      if (!/already been taken|already exists|422|400/i.test(message)) throw err;
+    }
+  }
+  if (missing.length) map = await callrailTagNameMap();
+  return map;
+}
+
+/** Keep only tags CallRail already has, using the exact stored name. Unknown tags are dropped so a push does not try to create them. */
+export function resolveExistingCallrailTags(desired: readonly string[], catalog: Map<string, string>): string[] {
+  const next: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of desired) {
+    const name = raw.trim();
+    if (!name) continue;
+    const exact = catalog.get(name.toLowerCase());
+    if (!exact) continue;
+    const key = exact.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    next.push(exact);
+  }
+  return next;
+}
+
+export function fingerprintCallrailTags(tags: readonly string[]): string {
+  return [...new Set(tags.map((tag) => tag.trim().toLowerCase()).filter(Boolean))].sort().join("|");
+}
+
+function managedTagsOnCall(current: readonly string[], managed: readonly string[]): string[] {
+  const owned = new Set(managed.map((tag) => tag.trim().toLowerCase()).filter(Boolean));
+  return current.filter((tag) => owned.has(tag.trim().toLowerCase()));
+}
+
+export type PushCallrailTagsResult = "written" | "unchanged" | "user_locked";
+
+/**
+ * lastWritten null means we have never written this call.
+ * If CallRail already has managed tags we did not write, or those tags no longer match our last write,
+ * a person changed CallRail and that stays the source of truth.
+ */
+export function callrailTagsUserLocked(
+  currentManaged: readonly string[],
+  lastWritten: readonly string[] | null,
+): boolean {
+  if (lastWritten == null) return currentManaged.length > 0;
+  return fingerprintCallrailTags(currentManaged) !== fingerprintCallrailTags(lastWritten);
 }
 
 /** CallRail accepts CAL/FOR plus lowercase hex. The same id in uppercase 404s. */
@@ -387,31 +472,80 @@ function tagNames(value: unknown): string[] {
 }
 
 /** Keep tags that are not part of this set, then apply the lead's current tags. Works for calls and form submissions. */
-export async function pushCallrailTags(interactionId: string, tags: string[], managed: readonly string[]): Promise<void> {
+export async function pushCallrailTags(
+  interactionId: string,
+  tags: string[],
+  managed: readonly string[],
+  catalog?: Map<string, string>,
+  lastWritten: readonly string[] | null = null,
+): Promise<PushCallrailTagsResult> {
   const id = canonicalCallrailId(interactionId);
   if (!id || !callrailInteractionKind(id)) throw new Error("CallRail did not take the tags.");
+  let names = catalog ?? (await ensureCallrailTags([...managed, ...tags]));
+  let resolved = resolveExistingCallrailTags(tags, names);
+  const missing = tags.filter((tag) => tag.trim() && !names.has(tag.trim().toLowerCase()));
+  if (missing.length) {
+    console.warn("CallRail is missing tags; those were not written", id, missing.join(", "));
+  }
   const path = callrailInteractionPath(id);
   const payload = await callrail(path);
-  const owned = new Set(managed);
-  const kept = tagNames(payload.tags).filter((tag) => !owned.has(tag));
-  const next = [...new Set([...kept, ...tags])];
-  await callrail(path, {
-    method: "PUT",
-    body: JSON.stringify({ tags: next }),
-  });
+  const current = tagNames(payload.tags);
+  const currentManaged = managedTagsOnCall(current, managed);
+  const lastResolved = lastWritten == null ? null : resolveExistingCallrailTags(lastWritten, names);
+  if (callrailTagsUserLocked(currentManaged, lastResolved)) return "user_locked";
+  const owned = new Set(managed.map((tag) => tag.toLowerCase()));
+  const kept = current.filter((tag) => !owned.has(tag.toLowerCase()));
+  const next = [...new Set([...kept, ...resolved])];
+  if (fingerprintCallrailTags(current) === fingerprintCallrailTags(next)) return "unchanged";
+  try {
+    await callrail(path, {
+      method: "PUT",
+      body: JSON.stringify({ tags: next }),
+    });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : "";
+    if (!/already been taken/i.test(message)) throw err;
+    // CallRail rejected a create from a casing mismatch. Refresh names and retry once with exact labels.
+    names = await callrailTagNameMap();
+    resolved = resolveExistingCallrailTags(tags, names);
+    const retry = [...new Set([...kept, ...resolved])];
+    await callrail(path, {
+      method: "PUT",
+      body: JSON.stringify({ tags: retry }),
+    });
+  }
+  return "written";
 }
 
 export type CallrailQualification = "good_lead" | "not_a_lead";
+export type SetCallrailQualificationResult = "written" | "unchanged" | "user_locked";
 
-/** Thumbs up is good_lead. Thumbs down is not_a_lead. A later interaction already marked from the first stays as it is. */
-export async function setCallrailQualification(interactionId: string, status: CallrailQualification): Promise<void> {
+function qualificationMatches(current: string, status: CallrailQualification): boolean {
+  if (status === "good_lead") return current === "good_lead" || current === "previously_marked_good_lead";
+  return current === "not_a_lead";
+}
+
+function qualificationSet(current: string): boolean {
+  return current === "good_lead" || current === "not_a_lead" || current === "previously_marked_good_lead";
+}
+
+/** Thumbs up is good_lead. Thumbs down is not_a_lead. A CallRail user change stays put. */
+export async function setCallrailQualification(
+  interactionId: string,
+  status: CallrailQualification,
+  lastWritten: CallrailQualification | null = null,
+): Promise<SetCallrailQualificationResult> {
   const id = canonicalCallrailId(interactionId);
-  if (!id || !callrailInteractionKind(id)) return;
+  if (!id || !callrailInteractionKind(id)) return "unchanged";
   const path = callrailInteractionPath(id);
   const payload = await callrail(`${path}?fields=lead_status`);
   const current = String(payload.lead_status ?? "");
-  if (status === "good_lead" && (current === "good_lead" || current === "previously_marked_good_lead")) return;
-  if (status === "not_a_lead" && current === "not_a_lead") return;
+  if (qualificationMatches(current, status)) return "unchanged";
+  if (lastWritten == null) {
+    if (qualificationSet(current)) return "user_locked";
+  } else if (qualificationSet(current) && !qualificationMatches(current, lastWritten)) {
+    return "user_locked";
+  }
   try {
     await callrail(path, {
       method: "PUT",
@@ -419,9 +553,10 @@ export async function setCallrailQualification(interactionId: string, status: Ca
     });
   } catch (err) {
     const message = err instanceof Error ? err.message : "";
-    if (status === "good_lead" && message.includes("400")) return;
+    if (status === "good_lead" && message.includes("400")) return "unchanged";
     throw err;
   }
+  return "written";
 }
 
 /** Inbound calls from one caller, used to put the same qualification on every call for that lead. */

@@ -3,11 +3,14 @@ import {
   callrailConfigured,
   callrailInteractionKind,
   canonicalCallrailId,
+  ensureCallrailTags,
+  fingerprintCallrailTags,
   listCallsForPhone,
   listFormSubmissionsForPhone,
   listRecentFormSubmissions,
   listRecentInboundCalls,
   pushCallrailTags,
+  resolveExistingCallrailTags,
   setCallrailQualification,
   type CallrailQualification,
 } from "./callrail";
@@ -83,10 +86,6 @@ export function callrailSyncEligibleDay(value: string | null | undefined): boole
 function leadSyncEligible(lead: { lead_date?: string | null; created_at?: string | null }): boolean {
   if (lead.lead_date && /^\d{4}-\d{2}-\d{2}$/.test(lead.lead_date)) return callrailSyncEligibleDay(lead.lead_date);
   return callrailSyncEligibleDay(lead.created_at);
-}
-
-function fingerprint(tags: string[]): string {
-  return [...new Set(tags)].sort().join("|");
 }
 
 function lostTag(reason: string): string | null {
@@ -193,15 +192,21 @@ async function earlierLead(
   return null;
 }
 
-async function alreadySynced(
-  supabase: SupabaseClient,
-  callId: string,
-  tags: string[],
-  qualification: CallrailQualification | null,
-): Promise<boolean> {
-  const { data, error } = await supabase.from("callrail_tag_sync").select("fingerprint, qualification").eq("call_id", callId).maybeSingle();
+type SyncRow = {
+  tags: string[] | null;
+  fingerprint: string | null;
+  kind: string | null;
+  qualification: string | null;
+};
+
+async function loadSync(supabase: SupabaseClient, callId: string): Promise<SyncRow | null> {
+  const { data, error } = await supabase
+    .from("callrail_tag_sync")
+    .select("tags, fingerprint, kind, qualification")
+    .eq("call_id", callId)
+    .maybeSingle();
   if (error) throw new Error(error.message);
-  return data?.fingerprint === fingerprint(tags) && (data?.qualification ?? null) === qualification;
+  return (data as SyncRow | null) ?? null;
 }
 
 async function remember(
@@ -209,14 +214,14 @@ async function remember(
   callId: string,
   leadId: string | null,
   tags: string[],
-  kind: "lead" | "return",
+  kind: "lead" | "return" | "user",
   qualification: CallrailQualification | null,
 ) {
   const { error } = await supabase.from("callrail_tag_sync").upsert({
     call_id: callId,
     lead_id: leadId,
     tags,
-    fingerprint: fingerprint(tags),
+    fingerprint: fingerprintCallrailTags(tags),
     kind,
     qualification,
     synced_at: new Date().toISOString(),
@@ -232,8 +237,11 @@ function dayOffset(iso: string, days: number): string {
 
 /** The same thumbs go on every call and form for this lead, including later ones in the return window. */
 async function applyQualificationToLeadInteractions(
+  supabase: SupabaseClient,
   lead: { phone?: string | null; phone_e164?: string | null; created_at?: string | null },
+  leadId: string | null,
   qualification: CallrailQualification,
+  catalog: Map<string, string>,
 ) {
   const phone = lead.phone_e164 || lead.phone || "";
   if (!phone || !lead.created_at || sharedPhone(lead)) return;
@@ -253,8 +261,24 @@ async function applyQualificationToLeadInteractions(
     if (!Number.isFinite(at)) continue;
     if (at < started - 15 * 60_000) continue;
     if (at - started > RETURN_CALL_WINDOW_MS) continue;
-    await setCallrailQualification(item.id, qualification);
-    applied += 1;
+    const id = canonicalCallrailId(item.id);
+    if (!id) continue;
+    const prior = await loadSync(supabase, id);
+    if (prior?.kind === "user") continue;
+    const lastQual =
+      prior?.qualification === "good_lead" || prior?.qualification === "not_a_lead"
+        ? prior.qualification
+        : null;
+    const result = await setCallrailQualification(id, qualification, lastQual);
+    if (result === "user_locked") {
+      await remember(supabase, id, leadId, prior?.tags ?? [], "user", null);
+      continue;
+    }
+    if (result === "written") {
+      const tags = resolveExistingCallrailTags(prior?.tags ?? [], catalog);
+      await remember(supabase, id, leadId, tags, prior?.kind === "return" ? "return" : "lead", qualification);
+      applied += 1;
+    }
   }
 }
 
@@ -267,18 +291,42 @@ async function writeInteraction(
   qualification: CallrailQualification | null,
   fanout?: { phone?: string | null; phone_e164?: string | null; created_at?: string | null } | null,
   startedAt?: string | null,
+  catalog?: Map<string, string>,
 ): Promise<boolean> {
   const id = canonicalCallrailId(interactionId);
   if (!id || !callrailInteractionKind(id)) return false;
   if (startedAt && !callrailSyncEligibleDay(startedAt)) return false;
-  if (await alreadySynced(supabase, id, tags, qualification)) return false;
-  await pushCallrailTags(id, tags, MANAGED);
-  if (qualification) {
-    await setCallrailQualification(id, qualification);
-    if (fanout) await applyQualificationToLeadInteractions(fanout, qualification);
+  const names = catalog ?? (await ensureCallrailTags(MANAGED));
+  const desired = resolveExistingCallrailTags(tags, names);
+  const prior = await loadSync(supabase, id);
+  if (prior?.kind === "user") return false;
+  const lastQual =
+    prior?.qualification === "good_lead" || prior?.qualification === "not_a_lead" ? prior.qualification : null;
+  const sameTags = prior && fingerprintCallrailTags(prior.tags ?? []) === fingerprintCallrailTags(desired);
+  const sameQual = (prior?.qualification ?? null) === qualification;
+  if (prior && (prior.kind === "lead" || prior.kind === "return") && sameTags && sameQual) return false;
+
+  const lastWritten = prior && (prior.kind === "lead" || prior.kind === "return") ? (prior.tags ?? []) : null;
+  const tagResult = await pushCallrailTags(id, tags, MANAGED, names, lastWritten);
+  if (tagResult === "user_locked") {
+    await remember(supabase, id, leadId, desired, "user", null);
+    return false;
   }
-  await remember(supabase, id, leadId, tags, kind, qualification);
-  return true;
+
+  let nextQual = qualification;
+  if (qualification) {
+    const qualResult = await setCallrailQualification(id, qualification, lastQual);
+    if (qualResult === "user_locked") {
+      await remember(supabase, id, leadId, desired, "user", null);
+      return false;
+    }
+    if (fanout) await applyQualificationToLeadInteractions(supabase, fanout, leadId, qualification, names);
+  } else {
+    nextQual = lastQual;
+  }
+
+  await remember(supabase, id, leadId, desired, kind, nextQual);
+  return tagResult === "written" || Boolean(qualification);
 }
 
 /** 10:30 PM through 11:50 PM Chicago, so the day's edits are in before tags are written. */
@@ -305,7 +353,11 @@ async function releaseLock(supabase: SupabaseClient) {
   await supabase.from("callrail_tag_state").update({ locked_until: null }).eq("id", "nightly");
 }
 
-async function syncLeadCalls(supabase: SupabaseClient, limit: number): Promise<{ checked: number; written: number; failed: number }> {
+async function syncLeadCalls(
+  supabase: SupabaseClient,
+  limit: number,
+  catalog: Map<string, string>,
+): Promise<{ checked: number; written: number; failed: number }> {
   let checked = 0;
   let written = 0;
   let failed = 0;
@@ -340,6 +392,7 @@ async function syncLeadCalls(supabase: SupabaseClient, limit: number): Promise<{
             qualification,
             returning ? null : lead,
             lead.created_at,
+            catalog,
           )
         ) {
           written += 1;
@@ -354,7 +407,11 @@ async function syncLeadCalls(supabase: SupabaseClient, limit: number): Promise<{
   return { checked, written, failed };
 }
 
-async function syncReturnCalls(supabase: SupabaseClient, limit: number): Promise<{ checked: number; written: number; failed: number }> {
+async function syncReturnCalls(
+  supabase: SupabaseClient,
+  limit: number,
+  catalog: Map<string, string>,
+): Promise<{ checked: number; written: number; failed: number }> {
   const calls = await listRecentInboundCalls(2);
   let checked = 0;
   let written = 0;
@@ -398,6 +455,7 @@ async function syncReturnCalls(supabase: SupabaseClient, limit: number): Promise
             qualificationForTags(tagsForLead(first)),
             null,
             call.startedAt,
+            catalog,
           )
         ) {
           written += 1;
@@ -423,6 +481,7 @@ async function syncReturnCalls(supabase: SupabaseClient, limit: number): Promise
           qualificationForTags(ownerTags),
           owner,
           call.startedAt,
+          catalog,
         )
       ) {
         written += 1;
@@ -435,7 +494,11 @@ async function syncReturnCalls(supabase: SupabaseClient, limit: number): Promise
   return { checked, written, failed };
 }
 
-async function syncFormSubmissions(supabase: SupabaseClient, limit: number): Promise<{ checked: number; written: number; failed: number }> {
+async function syncFormSubmissions(
+  supabase: SupabaseClient,
+  limit: number,
+  catalog: Map<string, string>,
+): Promise<{ checked: number; written: number; failed: number }> {
   const forms = await listRecentFormSubmissions(2);
   let checked = 0;
   let written = 0;
@@ -478,6 +541,7 @@ async function syncFormSubmissions(supabase: SupabaseClient, limit: number): Pro
             qualification,
             nearOriginal ? first : null,
             form.startedAt,
+            catalog,
           )
         ) {
           written += 1;
@@ -500,6 +564,7 @@ async function syncFormSubmissions(supabase: SupabaseClient, limit: number): Pro
           qualificationForTags(ownerTags),
           owner,
           form.startedAt,
+          catalog,
         )
       ) {
         written += 1;
@@ -518,7 +583,10 @@ export async function callrailTagSyncEnabled(supabase: SupabaseClient): Promise<
   return data?.enabled === true;
 }
 
-export async function syncCallrailTagsNightly(supabase: SupabaseClient): Promise<{
+export async function syncCallrailTagsNightly(
+  supabase: SupabaseClient,
+  options: { force?: boolean } = {},
+): Promise<{
   skipped?: string;
   leads?: { checked: number; written: number; failed: number };
   returns?: { checked: number; written: number; failed: number };
@@ -526,12 +594,15 @@ export async function syncCallrailTagsNightly(supabase: SupabaseClient): Promise
 }> {
   if (!callrailConfigured()) return { skipped: "CallRail is not configured." };
   if (!(await callrailTagSyncEnabled(supabase))) return { skipped: "Evening CallRail tags are turned off." };
-  if (!inCallrailTagWindow()) return { skipped: "Outside the evening tag window." };
+  if (!options.force && !inCallrailTagWindow()) return { skipped: "Outside the evening tag window." };
   if (!(await takeLock(supabase))) return { skipped: "Another tag sync is running." };
   try {
-    const leads = await syncLeadCalls(supabase, 30);
-    const returns = await syncReturnCalls(supabase, 20);
-    const forms = await syncFormSubmissions(supabase, 20);
+    const catalog = await ensureCallrailTags(MANAGED);
+    const leadLimit = options.force ? 50 : 30;
+    const extraLimit = options.force ? 30 : 20;
+    const leads = await syncLeadCalls(supabase, leadLimit, catalog);
+    const returns = await syncReturnCalls(supabase, extraLimit, catalog);
+    const forms = await syncFormSubmissions(supabase, extraLimit, catalog);
     return { leads, returns, forms };
   } finally {
     await releaseLock(supabase);

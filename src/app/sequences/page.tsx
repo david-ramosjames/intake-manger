@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { CadenceEditor } from "@/components/CadenceEditor";
-import { saveCallrailTagSync, saveSequenceHours, syncCallrailCatalog } from "@/lib/ops-actions";
+import { runCallrailTagSyncNow, saveCallrailTagSync, saveSequenceHours, syncCallrailCatalog } from "@/lib/ops-actions";
 import { createSupabaseServiceClient } from "@/lib/supabase/service";
 import { loadStaff } from "@/lib/identity";
 import {
@@ -28,7 +28,14 @@ type Step = {
 export default async function SequencesPage({
   searchParams,
 }: {
-  searchParams: Promise<{ sequence?: string; saved?: string }>;
+  searchParams: Promise<{
+    sequence?: string;
+    saved?: string;
+    callrail_sync?: string;
+    checked?: string;
+    written?: string;
+    failed?: string;
+  }>;
 }) {
   const params = await searchParams;
   const sequence: CallSequenceId = isCallSequence(params.sequence) ? params.sequence : "first_talk";
@@ -43,6 +50,12 @@ export default async function SequencesPage({
   const tagSyncOn = tagState.data?.enabled === true;
   const rows = ((steps ?? []) as Step[]).filter((step) => step.sequence === sequence);
   const staffNames = staff.map((person) => person.name);
+  const syncNotice =
+    params.callrail_sync === "done"
+      ? `CallRail sync finished. Checked ${params.checked ?? "0"}, wrote ${params.written ?? "0"}, failed ${params.failed ?? "0"}.`
+      : params.callrail_sync
+        ? `CallRail sync did not run: ${params.callrail_sync}`
+        : null;
 
   return (
     <main className="mx-auto max-w-6xl px-4 py-6">
@@ -72,20 +85,32 @@ export default async function SequencesPage({
         <CadenceEditor key={`${sequence}-${params.saved ?? "edit"}`} sequence={sequence} initial={cadenceFromSteps(rows)} saved={Boolean(params.saved)} />
       </div>
 
-      <form action={saveCallrailTagSync} className="mt-4 flex flex-wrap items-center gap-3 rounded-xl border border-slate-200 bg-white px-5 py-4 text-sm">
-        <label className="inline-flex items-center gap-2 text-slate-700">
-          <input type="checkbox" name="callrail_tag_sync" value="yes" defaultChecked={tagSyncOn} />
-          Write CallRail tags and qualification each evening
-        </label>
-        <button type="submit" className="rounded bg-brand px-2 py-1 text-xs font-medium text-navy">
-          Save
-        </button>
-        <p className="w-full text-xs text-slate-500">
+      <div className="mt-4 space-y-3 rounded-xl border border-slate-200 bg-white px-5 py-4 text-sm">
+        <form action={saveCallrailTagSync} className="flex flex-wrap items-center gap-3">
+          <label className="inline-flex items-center gap-2 text-slate-700">
+            <input type="checkbox" name="callrail_tag_sync" value="yes" defaultChecked={tagSyncOn} />
+            Write CallRail tags and qualification each evening
+          </label>
+          <button type="submit" className="rounded bg-brand px-2 py-1 text-xs font-medium text-navy">
+            Save
+          </button>
+        </form>
+        <form action={runCallrailTagSyncNow}>
+          <button
+            type="submit"
+            disabled={!tagSyncOn}
+            className="rounded border border-slate-300 bg-white px-2 py-1 text-xs font-medium text-slate-800 disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            Run CallRail sync now
+          </button>
+        </form>
+        <p className="text-xs text-slate-500">
           {tagSyncOn
-            ? "On. Tags and thumbs are written to calls and form submissions after 10:30 PM Central for leads from 12/15/2026 on. Older CallRail history stays manual."
-            : "Off. Evening CallRail tags and qualification are not written."}
+            ? "On. Tags and thumbs are written to calls and form submissions after 10:30 PM Central for leads from 12/15/2026 on. Older CallRail history stays manual. A change made in CallRail is left alone. Use Run now for a catch-up outside that window."
+            : "Off. Evening CallRail tags and qualification are not written. Turn the switch on before running a catch-up."}
         </p>
-      </form>
+        {syncNotice ? <p className="text-xs text-slate-700">{syncNotice}</p> : null}
+      </div>
 
       <details className="mt-4 rounded-xl border border-slate-200 bg-white px-5 py-4">
         <summary className={`${buttonQuiet} w-fit cursor-pointer list-none`}>More options</summary>

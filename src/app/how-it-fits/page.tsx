@@ -191,7 +191,7 @@ const ENVS: { service: string; name: string; why: string }[] = [
   {
     service: "Intake Manager",
     name: "CALLRAIL_API_KEY",
-    why: "Pulls the tag catalog. Lead tags are written onto CallRail calls and form submissions once each evening, after 10:30 PM Central, only for leads from 12/15/2026 on. Older CallRail history stays locked and manual. Qualified Yes sets thumbs up and Qualified No sets thumbs down, and the calls and forms for that lead share it. A return call or later form keeps the original thumbs. Same account key Intake Engine and Site-chat already store.",
+    why: "Pulls the tag catalog. Lead tags are written onto CallRail calls and form submissions once each evening, after 10:30 PM Central, only for leads from 12/15/2026 on. Older CallRail history stays locked and manual. A person changing tags or thumbs in CallRail is left alone; Intake Manager only updates what it last wrote. Qualified Yes sets thumbs up and Qualified No sets thumbs down, and the calls and forms for that lead share it. A return call or later form keeps the original thumbs. Same account key Intake Engine and Site-chat already store.",
   },
   {
     service: "Intake Manager",

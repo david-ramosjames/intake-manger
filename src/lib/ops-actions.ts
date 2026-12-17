@@ -5,7 +5,18 @@ import { redirect } from "next/navigation";
 import { callrailConfigured, fetchCallrailTags } from "./callrail";
 import { syncCallrailTagsNightly } from "./callrail-tags";
 import { DATA_ERROR_CLASS, DATA_ERROR_TAG, EXCLUDED_CALLER_CLASSES, NON_LEAD_TAG, type ExcludedCallerClass } from "./caller-class";
-import { DECLINE_TAGS, NOT_A_LEAD_TAGS, QUALIFIED_NO, QUALIFIED_YES, declineReasonFromTag, injuryTagForCaseType, selectedDecline, tagsFromSelection } from "./tags";
+import {
+  DECLINE_TAGS,
+  NOT_A_LEAD_TAGS,
+  QUALIFIED_NO,
+  QUALIFIED_YES,
+  SIZE_TAGS,
+  TYPE_TAGS,
+  declineReasonFromTag,
+  injuryTagForCaseType,
+  selectedDecline,
+  tagsFromSelection,
+} from "./tags";
 import { dispatchDue } from "./dispatch";
 import { callOutcomeLabel, isCallOutcome } from "./calls";
 import { loadStaff, matchStaff } from "./identity";
@@ -1378,6 +1389,43 @@ export async function scheduleSlackPost(leadId: string, formData: FormData) {
   revalidatePath("/queues");
 }
 
+/** Drop lead-only tags (type, decline, size, coverage) when parking as not a lead. */
+function stripLeadOnlyTags(tags: string[]): string[] {
+  const drop = new Set<string>([
+    ...TYPE_TAGS,
+    ...SIZE_TAGS,
+    ...DECLINE_TAGS,
+    "DEC: Referred",
+    "DEC: No Injury / Property Damage",
+    "NQ: Spam / Robo Call",
+    "NQ: Outside Service Area",
+    "NQ: Non-PI Legal Matter",
+    "NQ: Unresponsive",
+    QUALIFIED_YES,
+    "CVR DESIRED",
+    "CVR SIGNED",
+    DATA_ERROR_TAG,
+    ...NOT_A_LEAD_TAGS,
+  ]);
+  return tags.filter((tag) => !drop.has(tag) && !tag.startsWith("T:") && !tag.startsWith("DEC:") && !tag.startsWith("S:") && !tag.startsWith("L:"));
+}
+
+/** Contact / screening / marketing stay. Case and milestone fields clear for a non-lead. */
+function nonLeadMilestoneClear(extra: Record<string, unknown> = {}) {
+  return {
+    case_type: null,
+    consultation: "no",
+    consultation_date: null,
+    qualified: false,
+    desired_case: false,
+    desired_source: "staff",
+    decline_reason: null,
+    signed_case: false,
+    date_signed: null,
+    ...extra,
+  };
+}
+
 export async function classifyNonLead(formData: FormData) {
   const { supabase, email } = await requireStaff();
   const leadId = text(formData, "lead_id");
@@ -1400,27 +1448,23 @@ export async function classifyNonLead(formData: FormData) {
   const stopped = data.text_sequence_status === "active" ? "stopped" : data.text_sequence_status;
   const phone = data.phone_e164 || toE164(data.phone);
   if (dataError) {
-    const badCallTags = new Set<string>([
-      ...NOT_A_LEAD_TAGS,
-      "NQ: Non-PI Legal Matter",
-      "DEC: Non-PI Legal Matter",
-      "QUALIFIED YES",
-      "CVR DESIRED",
-    ]);
-    const tags = ((data.callrail_tags as string[] | null) ?? []).filter((tag) => !badCallTags.has(tag));
+    const tags = stripLeadOnlyTags((data.callrail_tags as string[] | null) ?? []);
     if (!tags.includes(DATA_ERROR_TAG)) tags.push(DATA_ERROR_TAG);
+    if (!tags.includes(QUALIFIED_NO)) tags.push(QUALIFIED_NO);
     const { error: updateError } = await supabase
       .from("leads")
       .update({
-        lead_status: "Lost",
-        follow_up: false,
-        sequence: "stop",
-        close_reason: DATA_ERROR_CLASS,
-        close_suggestion: null,
-        caller_class: DATA_ERROR_CLASS,
-        callrail_tags: tags,
-        text_sequence_status: stopped,
-        ...(stopped === "stopped" ? { text_next_at: null } : {}),
+        ...nonLeadMilestoneClear({
+          lead_status: "Lost",
+          follow_up: false,
+          sequence: "stop",
+          close_reason: DATA_ERROR_CLASS,
+          close_suggestion: null,
+          caller_class: DATA_ERROR_CLASS,
+          callrail_tags: tags,
+          text_sequence_status: stopped,
+          ...(stopped === "stopped" ? { text_next_at: null } : {}),
+        }),
       })
       .eq("id", leadId);
     if (updateError) throw new Error(updateError.message);
@@ -1438,35 +1482,24 @@ export async function classifyNonLead(formData: FormData) {
     return;
   }
   const reason = callerClass as ExcludedCallerClass;
-  const drop = new Set<string>([
-    ...NOT_A_LEAD_TAGS,
-    DATA_ERROR_TAG,
-    "NQ: Spam / Robo Call",
-    "NQ: Outside Service Area",
-    "NQ: Non-PI Legal Matter",
-    "DEC: Non-PI Legal Matter",
-    "QUALIFIED YES",
-    "CVR DESIRED",
-  ]);
-  const tags = ((data.callrail_tags as string[] | null) ?? []).filter((tag) => !drop.has(tag));
-  if (!tags.includes("QUALIFIED NO")) tags.push("QUALIFIED NO");
   const reasonTag = NON_LEAD_TAG[reason];
+  const tags = stripLeadOnlyTags((data.callrail_tags as string[] | null) ?? []);
+  if (!tags.includes(QUALIFIED_NO)) tags.push(QUALIFIED_NO);
   if (!tags.includes(reasonTag)) tags.push(reasonTag);
   const { error: updateError } = await supabase
     .from("leads")
     .update({
-      lead_status: "Lost",
-      follow_up: false,
-      sequence: "stop",
-      close_reason: "not_a_lead",
-      close_suggestion: null,
-      caller_class: reason,
-      qualified: false,
-      desired_case: false,
-      desired_source: "staff",
-      callrail_tags: tags,
-      text_sequence_status: stopped,
-      ...(stopped === "stopped" ? { text_next_at: null } : {}),
+      ...nonLeadMilestoneClear({
+        lead_status: "Lost",
+        follow_up: false,
+        sequence: "stop",
+        close_reason: "not_a_lead",
+        close_suggestion: null,
+        caller_class: reason,
+        callrail_tags: tags,
+        text_sequence_status: stopped,
+        ...(stopped === "stopped" ? { text_next_at: null } : {}),
+      }),
     })
     .eq("id", leadId);
   if (updateError) throw new Error(updateError.message);
@@ -1495,14 +1528,20 @@ export async function markNotALead(leadId: string) {
     throw new Error("A signed or promoted matter stays open.");
   }
   assertCloseReady(data, "nonlead");
+  const tags = stripLeadOnlyTags((data.callrail_tags as string[] | null) ?? []);
+  if (!tags.includes(QUALIFIED_NO)) tags.push(QUALIFIED_NO);
   const { error: updateError } = await supabase
     .from("leads")
     .update({
-      lead_status: "Lost",
-      follow_up: false,
-      sequence: "stop",
-      close_reason: "not_a_lead",
-      text_sequence_status: data.text_sequence_status === "active" ? "stopped" : data.text_sequence_status,
+      ...nonLeadMilestoneClear({
+        lead_status: "Lost",
+        follow_up: false,
+        sequence: "stop",
+        close_reason: "not_a_lead",
+        callrail_tags: tags,
+        text_sequence_status: data.text_sequence_status === "active" ? "stopped" : data.text_sequence_status,
+        ...(data.text_sequence_status === "active" ? { text_next_at: null } : {}),
+      }),
     })
     .eq("id", leadId);
   if (updateError) throw new Error(updateError.message);
@@ -2262,6 +2301,14 @@ async function closeLead(
   await stampLeadHandlers(supabase, filed);
   assertCloseReady({ ...filed, closing_as: change.close_reason, grandfather_handlers: change.grandfatherHandlers }, change.path);
   const textsWereActive = (lead.text_sequence_status || "").toLowerCase() === "active";
+  const nonLeadClose = change.path === "nonlead" || change.close_reason === "not_a_lead" || change.close_reason === DATA_ERROR_CLASS;
+  const tags = nonLeadClose
+    ? (() => {
+        const next = stripLeadOnlyTags((lead.callrail_tags as string[] | null) ?? []);
+        if (!next.includes(QUALIFIED_NO)) next.push(QUALIFIED_NO);
+        return next;
+      })()
+    : null;
   const { error } = await supabase
     .from("leads")
     .update({
@@ -2271,6 +2318,11 @@ async function closeLead(
       follow_up: false,
       sequence: "stop",
       ...(textsWereActive ? { text_sequence_status: "stopped", text_next_at: null } : {}),
+      ...(nonLeadClose
+        ? nonLeadMilestoneClear({
+            callrail_tags: tags,
+          })
+        : {}),
     })
     .eq("id", leadId);
   if (error) throw new Error(error.message);

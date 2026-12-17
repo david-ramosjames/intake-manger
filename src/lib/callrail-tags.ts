@@ -119,16 +119,20 @@ export function tagsForLead(lead: TagLead): string[] {
   const dataError = lead.close_reason === DATA_ERROR_CLASS || lead.caller_class === DATA_ERROR_CLASS;
 
   if (notALead) {
+    // Non-leads are only Qualified NO + NL reason — never T:/DEC:/CVR even if case type was filled first.
     tags.push(QUALIFIED_NO);
     const reason = NON_LEAD_TAG[lead.caller_class as ExcludedCallerClass];
     if (reason) tags.push(reason);
-  } else if (dataError) {
-    tags.push(QUALIFIED_NO, DATA_ERROR_TAG);
-  } else {
-    const qualified = milestoneQualified(lead);
-    if (qualified === true) tags.push(QUALIFIED_YES);
-    if (qualified === false) tags.push(QUALIFIED_NO);
+    return [...new Set(tags)];
   }
+  if (dataError) {
+    tags.push(QUALIFIED_NO, DATA_ERROR_TAG);
+    return [...new Set(tags)];
+  }
+
+  const qualified = milestoneQualified(lead);
+  if (qualified === true) tags.push(QUALIFIED_YES);
+  if (qualified === false) tags.push(QUALIFIED_NO);
 
   if (isNonPiMatter(lead)) {
     if (!tags.includes("DEC: Non-PI Legal Matter")) tags.push("DEC: Non-PI Legal Matter");
@@ -137,20 +141,18 @@ export function tagsForLead(lead: TagLead): string[] {
     if (typeTag && typeTag !== "T: Non-PI Legal Matter") tags.push(typeTag);
   }
 
-  if (!notALead && !dataError) {
-    const decline = declineTag(lead);
-    if (decline && !tags.includes(decline)) tags.push(decline);
-    if (milestoneDesired(lead) === true) tags.push("CVR DESIRED");
-    const size = selectedOne(lead.callrail_tags ?? [], SIZE_TAGS);
-    if (size) tags.push(size);
-    if (milestoneSigned(lead)) tags.push("CVR SIGNED");
-    if (lead.lead_status === "Lost" && lead.close_reason) {
-      const lost = lostTag(lead.close_reason);
-      if (lost) tags.push(lost);
-    }
-    if ((lead.callrail_tags ?? []).includes("NQ: Unresponsive") && !tags.includes(QUALIFIED_YES)) {
-      tags.push("NQ: Unresponsive");
-    }
+  const decline = declineTag(lead);
+  if (decline && !tags.includes(decline)) tags.push(decline);
+  if (milestoneDesired(lead) === true) tags.push("CVR DESIRED");
+  const size = selectedOne(lead.callrail_tags ?? [], SIZE_TAGS);
+  if (size) tags.push(size);
+  if (milestoneSigned(lead)) tags.push("CVR SIGNED");
+  if (lead.lead_status === "Lost" && lead.close_reason) {
+    const lost = lostTag(lead.close_reason);
+    if (lost) tags.push(lost);
+  }
+  if ((lead.callrail_tags ?? []).includes("NQ: Unresponsive") && !tags.includes(QUALIFIED_YES)) {
+    tags.push("NQ: Unresponsive");
   }
 
   return [...new Set(tags)];

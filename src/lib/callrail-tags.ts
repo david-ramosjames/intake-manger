@@ -379,6 +379,49 @@ async function releaseLock(supabase: SupabaseClient) {
   await supabase.from("callrail_tag_state").update({ locked_until: null }).eq("id", "nightly");
 }
 
+type TimedCall = { id: string; phone: string; startedAt: string };
+
+function phoneKey(phone: string): string {
+  const e164 = toE164(phone);
+  if (e164) return e164;
+  const tail = phoneTail(phone);
+  return tail.length >= 10 ? `+1${tail}` : phone;
+}
+
+/**
+ * First CallRail touch for this lead episode — including a 1-second hangup before the real talk.
+ * Lead tags go on that earliest call; later calls in the window get NL: Return Call.
+ */
+function earliestCallInEpisode(
+  calls: readonly TimedCall[],
+  phoneE164: string,
+  leadCreatedAt: string | null | undefined,
+): TimedCall | null {
+  if (!leadCreatedAt) return null;
+  const created = new Date(leadCreatedAt).getTime();
+  if (!Number.isFinite(created)) return null;
+  const siblings = calls
+    .filter((call) => phoneKey(call.phone) === phoneE164)
+    .filter((call) => callrailSyncEligibleDay(call.startedAt))
+    .filter((call) => {
+      const at = new Date(call.startedAt).getTime();
+      if (!Number.isFinite(at)) return false;
+      if (at < created - 15 * 60_000) return false;
+      if (at - created > RETURN_CALL_WINDOW_MS) return false;
+      return true;
+    })
+    .sort((a, b) => new Date(a.startedAt).getTime() - new Date(b.startedAt).getTime());
+  return siblings[0] ?? null;
+}
+
+async function earliestCallForLead(lead: TagLead): Promise<TimedCall | null> {
+  const phone = lead.phone_e164 || lead.phone || "";
+  const phoneE164 = toE164(phone) || (phoneTail(phone).length >= 10 ? `+1${phoneTail(phone)}` : "");
+  if (!phoneE164 || !lead.created_at || sharedPhone(lead)) return null;
+  const calls = await listCallsForPhone(phoneE164, dayOffset(lead.created_at, -1), dayOffset(lead.created_at, 22));
+  return earliestCallInEpisode(calls, phoneE164, lead.created_at);
+}
+
 async function syncLeadCalls(
   supabase: SupabaseClient,
   limit: number,
@@ -401,11 +444,14 @@ async function syncLeadCalls(
     for (const lead of rows) {
       if (written >= limit) break;
       if (!leadSyncEligible(lead)) continue;
-      const callId = canonicalCallrailId(lead.callrail_call_id);
-      if (!callId || callrailInteractionKind(callId) !== "call") continue;
+      const linkedId = canonicalCallrailId(lead.callrail_call_id);
+      if (!linkedId || callrailInteractionKind(linkedId) !== "call") continue;
       checked += 1;
       try {
         const returning = await earlierLead(supabase, lead);
+        // Hangup-then-callback: IM often stores the conversation call id. Lead tags still belong on the first touch.
+        const earliest = returning ? null : await earliestCallForLead(lead);
+        const callId = earliest?.id ?? linkedId;
         const tags = returning ? returnCallTags() : tagsForLead(lead);
         const qualification = returning ? qualificationForTags(tagsForLead(returning)) : qualificationForTags(tags);
         if (
@@ -417,7 +463,7 @@ async function syncLeadCalls(
             returning ? "return" : "lead",
             qualification,
             returning ? null : lead,
-            lead.created_at,
+            earliest?.startedAt ?? lead.created_at,
             catalog,
           )
         ) {
@@ -469,8 +515,13 @@ async function syncReturnCalls(
     const first = leads[0];
     const firstAt = new Date(String(first.created_at ?? "")).getTime();
     const firstCall = canonicalCallrailId(first.callrail_call_id);
-    const isOriginal = firstCall === call.id
-      || (firstCall == null && Number.isFinite(firstAt) && Math.abs(started - firstAt) <= 15 * 60_000);
+    // Earliest CallRail touch wins as original — not whichever id IM stored from the conversation.
+    const earliest = earliestCallInEpisode(calls, phoneE164, first.created_at);
+    const isOriginal =
+      (earliest != null && earliest.id === call.id) ||
+      (earliest == null &&
+        (firstCall === call.id ||
+          (firstCall == null && Number.isFinite(firstAt) && Math.abs(started - firstAt) <= 15 * 60_000)));
     const existing = [...leads].reverse().find((lead) => isExistingClientLead(lead)) ?? null;
     checked += 1;
     try {
@@ -523,8 +574,7 @@ async function syncReturnCalls(
         }
         continue;
       }
-      // Original calls normally come from syncLeadCalls via callrail_call_id. When that id was never
-      // linked (Slack/Quo ingest miss), still tag from the CallRail call matched by phone + time.
+      // Original = earliest touch (incl. 1s hangup). Lead tags from IM go here even if talk was later.
       if (isOriginal) {
         if (!leadSyncEligible(first)) continue;
         if (!firstCall) {

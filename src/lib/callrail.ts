@@ -393,6 +393,7 @@ export type CallrailInboundCall = {
 export type CallrailFormSubmission = {
   id: string;
   phone: string;
+  email: string;
   startedAt: string;
 };
 
@@ -434,22 +435,31 @@ export async function listRecentFormSubmissions(days: number): Promise<CallrailF
   const start = isoDate(-Math.max(1, days));
   const end = isoDate(1);
   for (let page = 1; page <= 8; page += 1) {
+    // Only request CallRail "additional" fields. Default payload already has id, phone, email, submitted_at.
+    // Asking for default fields by name can strip id and skip every form.
     const params = new URLSearchParams({
       start_date: start,
       end_date: end,
       per_page: "250",
       page: String(page),
-      fields: "customer_phone_number,submitted_at,lead_status,tags",
+      fields: "lead_status,tags",
     });
     const payload = await callrail(`/form_submissions.json?${params.toString()}`);
     const list = Array.isArray(payload.form_submissions) ? payload.form_submissions : [];
     for (const row of list) {
-      const form = row as { id?: string; customer_phone_number?: string; submitted_at?: string };
+      const form = row as {
+        id?: string;
+        customer_phone_number?: string;
+        customer_email?: string;
+        submitted_at?: string;
+      };
       const id = canonicalCallrailId(String(form.id ?? ""));
       const phone = String(form.customer_phone_number ?? "").trim();
+      const email = String(form.customer_email ?? "").trim().toLowerCase();
       const startedAt = String(form.submitted_at ?? "");
-      if (!id || !phone || !startedAt) continue;
-      forms.push({ id, phone, startedAt });
+      if (!id || !startedAt) continue;
+      if (!phone && !email) continue;
+      forms.push({ id, phone, email, startedAt });
     }
     const total = Number(payload.total_pages ?? page);
     if (page >= total || list.length === 0) break;
@@ -606,24 +616,30 @@ export async function listFormSubmissionsForPhone(phone: string, startDate: stri
   if (digits.length < 10) return [];
   const forms: CallrailFormSubmission[] = [];
   for (let page = 1; page <= 4; page += 1) {
+    // Do not pass default fields in `fields` — CallRail may drop id when those are requested.
     const params = new URLSearchParams({
       search: digits,
       start_date: startDate,
       end_date: endDate,
       per_page: "100",
       page: String(page),
-      fields: "customer_phone_number,submitted_at",
     });
     const payload = await callrail(`/form_submissions.json?${params.toString()}`);
     const list = Array.isArray(payload.form_submissions) ? payload.form_submissions : [];
     for (const row of list) {
-      const form = row as { id?: string; customer_phone_number?: string; submitted_at?: string };
+      const form = row as {
+        id?: string;
+        customer_phone_number?: string;
+        customer_email?: string;
+        submitted_at?: string;
+      };
       const id = canonicalCallrailId(String(form.id ?? ""));
       const caller = String(form.customer_phone_number ?? "").trim();
+      const email = String(form.customer_email ?? "").trim().toLowerCase();
       const startedAt = String(form.submitted_at ?? "");
       if (!id || !caller || !startedAt) continue;
       if (caller.replace(/\D/g, "").slice(-10) !== digits) continue;
-      forms.push({ id, phone: caller, startedAt });
+      forms.push({ id, phone: caller, email, startedAt });
     }
     const total = Number(payload.total_pages ?? page);
     if (page >= total || list.length === 0) break;

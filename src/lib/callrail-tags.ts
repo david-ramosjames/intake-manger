@@ -56,6 +56,7 @@ export type TagLead = {
   id: string;
   phone?: string | null;
   phone_e164?: string | null;
+  email?: string | null;
   callrail_call_id?: string | null;
   qualified?: boolean | null;
   desired_case?: boolean | null;
@@ -75,7 +76,7 @@ export type TagLead = {
 };
 
 const LEAD_COLUMNS =
-  "id, phone, phone_e164, callrail_call_id, qualified, desired_case, desired_source, signed_case, lead_status, close_reason, caller_class, case_type, decline_reason, callrail_tags, agreement_status, agreement_sent_at, lead_date, created_at, updated_at";
+  "id, phone, phone_e164, email, callrail_call_id, qualified, desired_case, desired_source, signed_case, lead_status, close_reason, caller_class, case_type, decline_reason, callrail_tags, agreement_status, agreement_sent_at, lead_date, created_at, updated_at";
 
 /** Leads and CallRail interactions before 12/15/2026 are locked for automated tagging. */
 export function callrailSyncEligibleDay(value: string | null | undefined): boolean {
@@ -447,12 +448,13 @@ async function syncLeadCalls(
       if (written >= limit) break;
       if (!leadSyncEligible(lead)) continue;
       const linkedId = canonicalCallrailId(lead.callrail_call_id);
-      if (!linkedId || callrailInteractionKind(linkedId) !== "call") continue;
+      const interactionKind = callrailInteractionKind(linkedId);
+      if (!linkedId || !interactionKind) continue;
       checked += 1;
       try {
         const returning = await earlierLead(supabase, lead);
         // Hangup-then-callback: IM often stores the conversation call id. Lead tags still belong on the first touch.
-        const earliest = returning ? null : await earliestCallForLead(lead);
+        const earliest = interactionKind === "call" && !returning ? await earliestCallForLead(lead) : null;
         const callId = earliest?.id ?? linkedId;
         const tags = returning ? returnCallTags() : tagsForLead(lead);
         const qualification = returning ? qualificationForTags(tagsForLead(returning)) : qualificationForTags(tags);
@@ -658,15 +660,34 @@ async function syncFormSubmissions(
     if (!callrailSyncEligibleDay(form.startedAt)) continue;
     const tail = phoneTail(form.phone);
     const phoneE164 = toE164(form.phone) || (tail.length >= 10 ? `+1${tail}` : "");
-    if (tail.length < 10 || !phoneE164 || SHARED_LINES.has(phoneE164) || isPracticeTestPhone(phoneE164)) continue;
-    const { data, error } = await supabase
-      .from("leads")
-      .select(LEAD_COLUMNS)
-      .eq("phone_e164", phoneE164)
-      .order("created_at", { ascending: true })
-      .limit(20);
-    if (error) throw new Error(error.message);
-    const leads = (data ?? []) as TagLead[];
+    const formEmail = (form.email || "").trim().toLowerCase();
+    const phoneOk =
+      Boolean(phoneE164) &&
+      tail.length >= 10 &&
+      !SHARED_LINES.has(phoneE164) &&
+      !isPracticeTestPhone(phoneE164);
+    if (!phoneOk && !formEmail) continue;
+    let leads: TagLead[] = [];
+    if (phoneOk) {
+      const { data, error } = await supabase
+        .from("leads")
+        .select(LEAD_COLUMNS)
+        .eq("phone_e164", phoneE164)
+        .order("created_at", { ascending: true })
+        .limit(20);
+      if (error) throw new Error(error.message);
+      leads = (data ?? []) as TagLead[];
+    }
+    if (!leads.length && formEmail) {
+      const { data, error } = await supabase
+        .from("leads")
+        .select(LEAD_COLUMNS)
+        .ilike("email", formEmail)
+        .order("created_at", { ascending: true })
+        .limit(20);
+      if (error) throw new Error(error.message);
+      leads = (data ?? []) as TagLead[];
+    }
     if (!leads.length) continue;
     const started = new Date(form.startedAt).getTime();
     if (!Number.isFinite(started)) continue;

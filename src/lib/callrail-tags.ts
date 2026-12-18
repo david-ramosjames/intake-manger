@@ -322,14 +322,13 @@ async function writeInteraction(
   const names = catalog ?? (await ensureCallrailTags(MANAGED));
   const desired = resolveExistingCallrailTags(tags, names);
   const prior = await loadSync(supabase, id);
+  if (prior?.kind === "user") return false;
   const lastQual =
     prior?.qualification === "good_lead" || prior?.qualification === "not_a_lead" ? prior.qualification : null;
   const sameTags = prior && fingerprintCallrailTags(prior.tags ?? []) === fingerprintCallrailTags(desired);
   const sameQual = (prior?.qualification ?? null) === qualification;
   if (prior && (prior.kind === "lead" || prior.kind === "return") && sameTags && sameQual) return false;
 
-  // Only prior successful IM writes lock against CallRail edits. A prior "user"
-  // skip (or no row) is a first-ownership write and may replace managed tags.
   const lastWritten = prior && (prior.kind === "lead" || prior.kind === "return") ? (prior.tags ?? []) : null;
   const tagResult = await pushCallrailTags(id, tags, MANAGED, names, lastWritten);
   if (tagResult === "user_locked") {

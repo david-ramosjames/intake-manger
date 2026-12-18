@@ -12,6 +12,7 @@ import { daysSince, isSourceType, leadTitle, listAccident, listDetail, officialC
 import { nextActionLines, nextActionMoment, type CallStep } from "@/lib/next-action";
 import { leadCycle, leadStatusLabel, loadReferralDeclinedIds, openLeadAction, outreachSequence, PRIORITY_PLACE_LABEL, priorityPlace, queueStageLabel, queueStep, touchReachedClient } from "@/lib/next-step";
 import { phoneTail } from "@/lib/phone";
+import { storedLanguageSignal } from "@/lib/preferred-language";
 import { automationLine, needsAttention, receivedLabel, stageClass, stageStripe, waitingTooLong } from "@/lib/queue";
 import { loadPropertyDamageGuides } from "@/lib/property-damage-guides";
 import { DEFAULT_REFERRAL_SMS, type ReferralDestination } from "@/lib/referrals";
@@ -292,6 +293,14 @@ function toQueueRow(
     referralFirm: input.sentFirm,
     callerClass: lead.caller_class,
     preferredLanguage: lead.preferred_language === "es" || lead.preferred_language === "en" ? lead.preferred_language : null,
+    languageSignal: Boolean(
+      storedLanguageSignal({
+        summary: lead.summary,
+        case_detail: lead.case_detail,
+        source_note: lead.source_note,
+        lead_source: lead.lead_source,
+      }),
+    ),
     confirmSigned: signatureNeedsConfirm(lead),
     lastLabel: lastContacted(outreach),
     lastDays: outreach,

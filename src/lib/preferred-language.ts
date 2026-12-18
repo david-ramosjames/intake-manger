@@ -277,3 +277,18 @@ export function inferPreferredLanguage(input: {
   // Website Pool with no landing URL yet — do not guess from short CallRail alerts.
   return null;
 }
+
+/** Language already visible on the file: form copy, tracker, landing URL, or campaign. */
+export function storedLanguageSignal(input: {
+  summary?: string | null;
+  case_detail?: string | null;
+  source_note?: string | null;
+  lead_source?: string | null;
+}): PreferredLanguage | null {
+  const fromSource =
+    languageFromCampaignLabel(input.lead_source) || languageFromCampaignLabel(input.source_note);
+  if (fromSource) return fromSource;
+  const blob = [input.summary, input.case_detail, input.source_note, input.lead_source].filter(Boolean).join("\n");
+  if (!blob.trim()) return null;
+  return inferPreferredLanguage({ text: blob, landingPageUrl: blob });
+}

@@ -112,6 +112,8 @@ export type QueueRow = {
   referralFirm: string | null;
   callerClass: string | null;
   preferredLanguage: "en" | "es" | null;
+  /** Landing page, form, tracker, or campaign already shows English or Spanish. */
+  languageSignal: boolean;
   confirmSigned: boolean;
   lastLabel: string;
   lastDays: number | null;
@@ -1059,6 +1061,7 @@ function gapFieldKey(gap: string): string | null {
   if (gap === "Signed date") return "signed_date";
   if (gap === "Screening") return "screen";
   if (gap === "Intake") return "intake";
+  if (gap === "Language") return "language";
   return null;
 }
 
@@ -1348,6 +1351,8 @@ function LeadFacts({
       intake_by: consultedValue === "no" ? null : (intakeBy ?? row.intakeBy),
       age_days: row.age,
       closing_as: closingAs ?? null,
+      preferred_language: preferredLanguage,
+      language_signal: row.languageSignal,
     };
   }
 
@@ -1606,7 +1611,7 @@ function LeadFacts({
                 </button>
               )}
             </FieldLabel>
-            <FieldLabel label="Language" className="col-span-2">
+            <FieldLabel label="Language" className="col-span-2" fieldKey="language" invalid={fieldMissing("language")}>
               <input type="hidden" name="preferred_language" value={preferredLanguage ?? ""} />
               <div className="mt-1 flex items-center gap-2">
                 <LanguageFlag
@@ -1620,12 +1625,13 @@ function LeadFacts({
                     const next = event.target.value;
                     const language = next === "en" || next === "es" ? next : null;
                     onPreferredLanguage(language);
+                    setMissingGaps((gaps) => gaps.filter((gap) => gapFieldKey(gap) !== "language"));
                     notify({ tone: "saving", text: "Saving…" });
                     void setPreferredLanguage(row.id, language)
                       .then(() => notify({ tone: "saved", text: language === "es" ? "Spanish" : language === "en" ? "English" : "Language cleared" }))
                       .catch((err: unknown) => notify({ tone: "error", text: err instanceof Error ? err.message : "Could not save" }));
                   }}
-                  className={fieldClass()}
+                  className={fieldClass(false, fieldMissing("language"))}
                 >
                   <option value="">Not set</option>
                   <option value="en">English</option>
@@ -3235,6 +3241,9 @@ function rowCloseGaps(row: QueueRow, path: ClosePath = "base") {
       screen_by: row.screenBy,
       intake_by: row.intakeBy,
       age_days: row.age,
+      preferred_language: row.preferredLanguage,
+      language_signal: row.languageSignal,
+      closing_as: path === "lost" && row.lostReason ? row.lostReason : null,
     },
     path,
   );

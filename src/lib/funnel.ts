@@ -1,6 +1,8 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { languageForCallrailId } from "./callrail";
 import { CLOSE_READY_COLUMNS, closeGaps } from "./close-ready";
 import { toE164 } from "./phone";
+import { storedLanguageSignal } from "./preferred-language";
 import { stopSmsFollowUp } from "./sms-followup";
 import { contractSent } from "./desired";
 import { officialCaseType } from "./leads";
@@ -28,6 +30,25 @@ export type LostLeadReason = keyof typeof LOST_LEAD_REASONS;
 
 export function isLostLeadReason(value: string | null | undefined): value is LostLeadReason {
   return Boolean(value && value in LOST_LEAD_REASONS);
+}
+
+/** Unresponsive auto-close stays open when a landing page or other record already shows a language. */
+async function rowsReadyForUnresponsiveClose<T extends { id?: string; preferred_language?: string | null; callrail_call_id?: string | null; summary?: string | null; case_detail?: string | null; source_note?: string | null; lead_source?: string | null }>(
+  rows: T[],
+): Promise<T[]> {
+  const ready = rows.filter((row) => closeGaps(row, "chase").length === 0);
+  const blocked = new Set<string>();
+  await Promise.all(
+    ready.map(async (row) => {
+      if (row.preferred_language === "en" || row.preferred_language === "es") return;
+      if (storedLanguageSignal(row)) return;
+      const callId = row.callrail_call_id ? String(row.callrail_call_id) : "";
+      if (!callId) return;
+      const fromCall = await languageForCallrailId(callId).catch(() => null);
+      if (fromCall && row.id) blocked.add(String(row.id));
+    }),
+  );
+  return ready.filter((row) => !row.id || !blocked.has(String(row.id)));
 }
 
 export function isCloseSuggestion(value: string | null | undefined): value is CloseSuggestion {
@@ -113,8 +134,8 @@ async function closeExhaustedSignSeries(supabase: SupabaseClient): Promise<numbe
     .is("case_id", null)
     .not("lead_status", "in", CLOSED_LIST);
   if (error) throw new Error(error.message);
-  const rows = (data ?? []).filter(
-    (row) => !isPracticeTestPhone(String(row.phone_e164 || row.phone || "")) && closeGaps(row, "chase").length === 0,
+  const rows = await rowsReadyForUnresponsiveClose(
+    (data ?? []).filter((row) => !isPracticeTestPhone(String(row.phone_e164 || row.phone || ""))),
   );
   if (!rows.length) return 0;
   const ids = rows.map((row) => row.id as string);
@@ -414,11 +435,7 @@ async function closeExpiredSequences(supabase: SupabaseClient): Promise<number> 
     if (type === "call" || type === "sona_call" || type === "text" || type === "email") replied.add(leadId);
   }
 
-  const ready = new Set(
-    (leads ?? [])
-      .filter((row) => closeGaps(row, "chase").length === 0)
-      .map((row) => String(row.id)),
-  );
+  const ready = new Set((await rowsReadyForUnresponsiveClose(leads ?? [])).map((row) => String(row.id)));
   const closing = finished.filter((row) => !replied.has(row.id) && ready.has(row.id)).map((row) => row.id);
   if (!closing.length) return 0;
   const { error: closeError } = await supabase

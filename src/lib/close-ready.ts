@@ -1,5 +1,6 @@
 import { isWorkLead } from "@/lib/caller-class";
 import { EMAIL_NOT_AVAILABLE, isSourceType } from "@/lib/leads";
+import { storedLanguageSignal } from "@/lib/preferred-language";
 import { isSourceCategory } from "@/lib/source-options";
 import { QUALIFIED_NO, QUALIFIED_YES, SIZE_TAGS, qualifiedChoice, selectedDecline, selectedOne } from "@/lib/tags";
 
@@ -17,7 +18,7 @@ export function hasCloseableContact(lead: {
 }
 
 export const CLOSE_READY_COLUMNS =
-  "lead_name, phone, phone_e164, email, identity_status, owner_name, arrival, qualified, callrail_tags, desired_case, signed_case, date_signed, caller_class, case_type, lead_source, source_type, source_category, consultation, consultation_date, screen_by, intake_by, lead_date, created_at";
+  "lead_name, phone, phone_e164, email, identity_status, owner_name, arrival, qualified, callrail_tags, desired_case, signed_case, date_signed, caller_class, case_type, lead_source, source_type, source_category, consultation, consultation_date, screen_by, intake_by, lead_date, created_at, preferred_language, summary, case_detail, source_note, callrail_call_id";
 
 export type CloseReadyLead = {
   lead_name?: string | null;
@@ -47,6 +48,12 @@ export type CloseReadyLead = {
   age_days?: number | null;
   /** Reason this close is using, such as no_response. */
   closing_as?: string | null;
+  preferred_language?: string | null;
+  summary?: string | null;
+  case_detail?: string | null;
+  source_note?: string | null;
+  /** True when a landing page, form, tracker, or campaign already shows English or Spanish. */
+  language_signal?: boolean | null;
   /**
    * The file was already closed before screening was required.
    * A missing screener or intake person does not block that close.
@@ -57,11 +64,30 @@ export type CloseReadyLead = {
 /** What has to be finished before this kind of close. */
 export type ClosePath = "nonlead" | "base" | "chase" | "declined" | "signed" | "lost";
 
+/** Lost — Unresponsive is the only close that can skip language, and only with no other signal. */
+function unresponsiveWithoutLanguageSignal(lead: CloseReadyLead, path: ClosePath): boolean {
+  const unresponsive = path === "chase" || lead.closing_as === "no_response";
+  if (!unresponsive) return false;
+  if (lead.language_signal === true) return false;
+  if (lead.language_signal === false) return true;
+  return !storedLanguageSignal(lead);
+}
+
+function languageGap(lead: CloseReadyLead, path: ClosePath): string | null {
+  if (lead.preferred_language === "en" || lead.preferred_language === "es") return null;
+  if (unresponsiveWithoutLanguageSignal(lead, path)) return null;
+  return "Language";
+}
+
 export function closeGaps(lead: CloseReadyLead, path: ClosePath = "base"): string[] {
+  const language = languageGap(lead, path);
   if (path === "nonlead" || !isWorkLead(lead)) {
-    return lead.identity_status === "needs_review" ? ["Confirm the client name"] : [];
+    const gaps = lead.identity_status === "needs_review" ? ["Confirm the client name"] : [];
+    if (language) gaps.push(language);
+    return gaps;
   }
   const gaps = baseCloseGaps(lead);
+  if (language) gaps.push(language);
   addHandlerGaps(lead, gaps, path);
   if (path === "base" || path === "chase") return gaps;
   if (path === "declined") {
@@ -179,7 +205,11 @@ export function closeIncompleteMessage(gaps: string[]): string {
   return `Finish the lead before closing it: ${gaps.join(" · ")}.`;
 }
 
+const LANGUAGE_CLOSE_MESSAGE =
+  "Choose a language before closing. Lost — Unresponsive can close without one only when the landing page and other records don't show English or Spanish.";
+
 export function lostCloseMessage(gaps: string[]): string {
+  if (gaps.length === 1 && gaps[0] === "Language") return LANGUAGE_CLOSE_MESSAGE;
   if (gaps.length === 1) return `Still needed before this can close as lost: ${gaps[0]}.`;
   return `Still needed before this can close as lost (${gaps.length}): ${gaps.join(" · ")}.`;
 }

@@ -19,6 +19,7 @@ import { nextActionLines, nextActionMoment, type CallStep } from "@/lib/next-act
 import { sequenceDayOne } from "@/lib/followup";
 import { leadSequenceId } from "@/lib/sequences";
 import { phoneLikePattern, phoneTail } from "@/lib/phone";
+import { storedLanguageSignal } from "@/lib/preferred-language";
 import { isPracticeTestPhone } from "@/lib/test-phone";
 import { chicagoDay, formatCallDay, formatCallWhen, formatQueueStamp } from "@/lib/time";
 import { requireStaff } from "@/lib/session";
@@ -925,6 +926,14 @@ export default async function LeadListPage({
       callerClass: row.lead.caller_class,
       preferredLanguage:
         row.lead.preferred_language === "en" || row.lead.preferred_language === "es" ? row.lead.preferred_language : null,
+      languageSignal: Boolean(
+        storedLanguageSignal({
+          summary: row.lead.summary,
+          case_detail: row.lead.case_detail,
+          source_note: row.lead.source_note,
+          lead_source: row.lead.lead_source,
+        }),
+      ),
       confirmSigned: signatureNeedsConfirm(row.lead),
       lastLabel: lastContacted(row.outreach),
       lastDays: row.outreach,

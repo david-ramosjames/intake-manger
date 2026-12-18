@@ -2,7 +2,7 @@
 
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
-import { callrailConfigured, fetchCallrailTags } from "./callrail";
+import { callrailConfigured, fetchCallrailTags, languageForCallrailId } from "./callrail";
 import { syncCallrailTagsNightly } from "./callrail-tags";
 import { DATA_ERROR_CLASS, DATA_ERROR_TAG, EXCLUDED_CALLER_CLASSES, NON_LEAD_TAG, type ExcludedCallerClass } from "./caller-class";
 import {
@@ -31,6 +31,7 @@ import { isSourceCategory, leadSourceChoice } from "./source-options";
 import { toE164 } from "./phone";
 import { isPracticeTestPhone } from "./test-phone";
 import { CLOSE_READY_COLUMNS, assertCloseReady, closeGaps, closeIncompleteMessage, consultationIntakeError, hasCloseableContact, referralCloseMessage, type ClosePath } from "./close-ready";
+import { storedLanguageSignal } from "./preferred-language";
 import { caseTypeIsLead, isLeadOpen, isLostLeadReason, LOST_LEAD_REASONS } from "./funnel";
 import { stampLeadHandlers } from "./call-handler-lookup";
 import { isPlaceholderOwner } from "./talked-with";
@@ -1437,7 +1438,7 @@ export async function classifyNonLead(formData: FormData) {
   }
   const { data, error } = await supabase
     .from("leads")
-    .select("id, signed_case, case_id, lead_status, text_sequence_status, callrail_call_id, callrail_tags, identity_status, caller_class, case_type, phone, phone_e164")
+    .select("id, signed_case, case_id, lead_status, text_sequence_status, callrail_call_id, callrail_tags, identity_status, caller_class, case_type, phone, phone_e164, preferred_language")
     .eq("id", leadId)
     .maybeSingle();
   if (error || !data) throw new Error(error?.message ?? "Lead not found");
@@ -1520,7 +1521,7 @@ export async function markNotALead(leadId: string) {
   const { supabase, email } = await requireStaff();
   const { data, error } = await supabase
     .from("leads")
-    .select("id, signed_case, case_id, lead_status, text_sequence_status, consultation_date, grade, callrail_tags, decline_reason, qualified, identity_status, caller_class, case_type, phone, phone_e164")
+    .select("id, signed_case, case_id, lead_status, text_sequence_status, consultation_date, grade, callrail_tags, decline_reason, qualified, identity_status, caller_class, case_type, phone, phone_e164, preferred_language")
     .eq("id", leadId)
     .maybeSingle();
   if (error || !data) throw new Error(error?.message ?? "Lead not found");
@@ -2299,7 +2300,17 @@ async function closeLead(
   if (loadError || !lead) throw new Error(loadError?.message ?? "Lead not found");
   const filed = { id: leadId, ...lead };
   await stampLeadHandlers(supabase, filed);
-  assertCloseReady({ ...filed, closing_as: change.close_reason, grandfather_handlers: change.grandfatherHandlers }, change.path);
+  const languageSet = lead.preferred_language === "en" || lead.preferred_language === "es";
+  const unresponsive = change.close_reason === "no_response" || change.path === "chase";
+  let languageSignal = Boolean(storedLanguageSignal(lead));
+  if (!languageSet && unresponsive && !languageSignal && lead.callrail_call_id) {
+    const fromCall = await languageForCallrailId(String(lead.callrail_call_id)).catch(() => null);
+    if (fromCall) languageSignal = true;
+  }
+  assertCloseReady(
+    { ...filed, closing_as: change.close_reason, grandfather_handlers: change.grandfatherHandlers, language_signal: languageSignal },
+    change.path,
+  );
   const textsWereActive = (lead.text_sequence_status || "").toLowerCase() === "active";
   const nonLeadClose = change.path === "nonlead" || change.close_reason === "not_a_lead" || change.close_reason === DATA_ERROR_CLASS;
   const tags = nonLeadClose

@@ -37,13 +37,15 @@ export function touchReachedClient(touch: ClientTouch): boolean {
   const direction = (touch.direction || "").toLowerCase();
   const inbound = direction === "inbound" || direction === "incoming";
   if (type === "missed_call" || type === "voicemail") return false;
+  // Sona answering is not a staff conversation — stay on Initial Contact.
+  if (type === "sona_call") return false;
   if (type === "text" || type === "email") {
     if (!inbound) return false;
     const body = (touch.content || "").trim();
     if (body.length < 2 || bareOptOutTouch(body)) return false;
     return true;
   }
-  if (type !== "call" && type !== "sona_call") return false;
+  if (type !== "call") return false;
   const text = `${touch.content || ""}\n${touch.transcript || ""}`.slice(0, 4000);
   if (VOICEMAIL_TOUCH.test(text) || NO_CONNECT_TOUCH.test(text)) return false;
   const seconds = touch.durationSeconds;

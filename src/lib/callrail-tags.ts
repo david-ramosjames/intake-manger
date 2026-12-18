@@ -322,13 +322,14 @@ async function writeInteraction(
   const names = catalog ?? (await ensureCallrailTags(MANAGED));
   const desired = resolveExistingCallrailTags(tags, names);
   const prior = await loadSync(supabase, id);
-  if (prior?.kind === "user") return false;
   const lastQual =
     prior?.qualification === "good_lead" || prior?.qualification === "not_a_lead" ? prior.qualification : null;
   const sameTags = prior && fingerprintCallrailTags(prior.tags ?? []) === fingerprintCallrailTags(desired);
   const sameQual = (prior?.qualification ?? null) === qualification;
   if (prior && (prior.kind === "lead" || prior.kind === "return") && sameTags && sameQual) return false;
 
+  // Only prior successful IM writes lock against CallRail edits. A prior "user"
+  // skip (or no row) is a first-ownership write and may replace managed tags.
   const lastWritten = prior && (prior.kind === "lead" || prior.kind === "return") ? (prior.tags ?? []) : null;
   const tagResult = await pushCallrailTags(id, tags, MANAGED, names, lastWritten);
   if (tagResult === "user_locked") {
@@ -519,24 +520,26 @@ async function syncReturnCalls(
     const first = leads[0];
     const firstAt = new Date(String(first.created_at ?? "")).getTime();
     const firstCall = canonicalCallrailId(first.callrail_call_id);
-    // Earliest CallRail touch wins as original — not whichever id IM stored from the conversation.
+    // Return vs original must use the lead's created_at — not "earliest in the recent
+    // CallRail page". Older first calls fall outside the lookback, so a callback would
+    // wrongly look like the original and then get skipped when the lead predates sync start.
+    const returning =
+      Number.isFinite(firstAt) &&
+      started > firstAt + 15 * 60_000 &&
+      started - firstAt <= RETURN_CALL_WINDOW_MS;
     const earliest = earliestCallInEpisode(calls, phoneE164, first.created_at);
     const isOriginal =
-      (earliest != null && earliest.id === call.id) ||
-      (earliest == null &&
-        (firstCall === call.id ||
-          (firstCall == null && Number.isFinite(firstAt) && Math.abs(started - firstAt) <= 15 * 60_000)));
+      !returning &&
+      ((earliest != null && earliest.id === call.id) ||
+        (earliest == null &&
+          (firstCall === call.id ||
+            (firstCall == null && Number.isFinite(firstAt) && Math.abs(started - firstAt) <= 15 * 60_000))));
     const existing = [...leads].reverse().find((lead) => isExistingClientLead(lead)) ?? null;
     checked += 1;
     try {
       // Signed/promoted/existing-client callbacks: no new IM row, but the CallRail call still needs
       // NL: Existing Client. Eligible by the call day, not the old lead's lead_date.
-      if (
-        !isOriginal &&
-        existing &&
-        Number.isFinite(firstAt) &&
-        started >= firstAt - 15 * 60_000
-      ) {
+      if (returning && existing) {
         if (
           await writeInteraction(
             supabase,
@@ -555,12 +558,7 @@ async function syncReturnCalls(
         }
         continue;
       }
-      if (
-        !isOriginal &&
-        Number.isFinite(firstAt) &&
-        started >= firstAt - 15 * 60_000 &&
-        started - firstAt <= RETURN_CALL_WINDOW_MS
-      ) {
+      if (returning) {
         if (
           await writeInteraction(
             supabase,
@@ -694,15 +692,15 @@ async function syncFormSubmissions(
     const first = leads[0];
     const firstAt = new Date(String(first.created_at ?? "")).getTime();
     const existing = [...leads].reverse().find((lead) => isExistingClientLead(lead)) ?? null;
-    const nearOriginal = Math.abs(started - firstAt) <= 15 * 60_000 && leadSyncEligible(first);
+    const returning =
+      Number.isFinite(firstAt) &&
+      started > firstAt + 15 * 60_000 &&
+      started - firstAt <= RETURN_CALL_WINDOW_MS;
+    const nearOriginal =
+      !returning && Number.isFinite(firstAt) && Math.abs(started - firstAt) <= 15 * 60_000 && leadSyncEligible(first);
     checked += 1;
     try {
-      if (
-        !nearOriginal &&
-        existing &&
-        Number.isFinite(firstAt) &&
-        started >= firstAt - 15 * 60_000
-      ) {
+      if (returning && existing) {
         if (
           await writeInteraction(
             supabase,
@@ -721,11 +719,7 @@ async function syncFormSubmissions(
         }
         continue;
       }
-      if (
-        Number.isFinite(firstAt) &&
-        started >= firstAt - 15 * 60_000 &&
-        (nearOriginal || started - firstAt <= RETURN_CALL_WINDOW_MS)
-      ) {
+      if (returning || nearOriginal) {
         const tags = nearOriginal ? tagsForLead(first) : returnCallTags();
         const qualification = nearOriginal
           ? qualificationForTags(tags)
@@ -819,9 +813,10 @@ async function syncUnlinkedFormLeads(
       const endDate = dayOffset(lead.created_at, 2);
       const forms = await listFormSubmissionsForPhone(phone, startDate, endDate);
       const created = new Date(lead.created_at).getTime();
+      // External forms can land a few minutes off Slack ingest; keep a wide window.
       const match = forms.find((form) => {
         const at = new Date(form.startedAt).getTime();
-        return Number.isFinite(at) && Math.abs(at - created) <= 30 * 60_000;
+        return Number.isFinite(at) && Math.abs(at - created) <= 3 * 60 * 60_000;
       });
       if (!match || !callrailSyncEligibleDay(match.startedAt)) continue;
       const tags = tagsForLead(lead);

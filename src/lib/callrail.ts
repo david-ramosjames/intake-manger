@@ -108,7 +108,10 @@ export function callrailTagsUserLocked(
   currentManaged: readonly string[],
   lastWritten: readonly string[] | null,
 ): boolean {
-  if (lastWritten == null) return currentManaged.length > 0;
+  // First automated write takes ownership of managed tags (staff tags already on
+  // the call are replaced). Later, a CallRail edit that diverges from what we
+  // last wrote is left alone.
+  if (lastWritten == null) return false;
   return fingerprintCallrailTags(currentManaged) !== fingerprintCallrailTags(lastWritten);
 }
 

@@ -47,6 +47,13 @@ export function languageFromFormCopy(text: string | null | undefined): Preferred
   if (spanishForm && !englishForm) return "es";
   if (englishForm && !spanishForm) return "en";
   if (spanishForm) return "es";
+
+  // Direct website form cards have free-text case details, not labeled EN/ES questions.
+  if (/website\s+lead\s+to\s+contact/i.test(body)) {
+    const details = body.match(/case\s*details?\s*[:\n]+\s*([\s\S]+)/i)?.[1]?.trim() ?? "";
+    const sample = (details || body).trim();
+    if (sample.length >= 40) return isSpanishText(sample) ? "es" : "en";
+  }
   return null;
 }
 

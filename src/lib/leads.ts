@@ -270,6 +270,11 @@ export function callrailTrackerSource(text: string | null | undefined): string |
   return name;
 }
 
+/** Direct site form Slack cards — header is the source; body may say friend/family and must not win. */
+export function isWebsiteLeadCard(text: string | null | undefined): boolean {
+  return /website\s+lead\s+to\s+contact/i.test(text ?? "");
+}
+
 /** Read a Slack post or Quo transcript for where the lead came from. */
 export function leadSourceFromText(text: string | null | undefined): { source: string; type: SourceType | "" } | null {
   const body = text?.trim() ?? "";
@@ -277,6 +282,10 @@ export function leadSourceFromText(text: string | null | undefined): { source: s
   // Meta Form cards do not include a Source: line — the header is the source.
   if (/meta\s*form\s+lead/i.test(body) || /^meta\s*form\b/im.test(body)) {
     return sourceByName("Meta Form") ?? { source: "Meta Form", type: "Marketing" };
+  }
+  // Website form cards: "WEBSITE LEAD TO CONTACT" means a direct site submit — not Referral from story text.
+  if (isWebsiteLeadCard(body)) {
+    return sourceByName("Website") ?? { source: "Website", type: "Marketing" };
   }
   // CallRail cards: To: *Google My Business* is the marketing source.
   const tracker = callrailTrackerSource(body);

@@ -1,6 +1,6 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { enrollFollowUp } from "./followup";
-import { callrailTrackerSource, leadSourceFromText, looksLikePersonName, slackMessageUrl } from "./leads";
+import { callrailTrackerSource, isWebsiteLeadCard, leadSourceFromText, looksLikePersonName, slackMessageUrl } from "./leads";
 import { callrailCallId, languageForCallrailId, marketingSourceForCallrailId } from "./callrail";
 import { inferPreferredLanguage, type PreferredLanguage } from "./preferred-language";
 import { findSourceOption } from "./source-options";
@@ -42,7 +42,18 @@ async function languageForSlackLead(
   return { language: await languageForCallrailId(callId), callId };
 }
 
+function websiteLeadMarketing(callId: string | null = null) {
+  const option = findSourceOption("Website");
+  return {
+    source: option?.source ?? "Website",
+    type: option?.type ?? "Marketing",
+    category: (option?.category ?? "Search") as "Search",
+    callId,
+  };
+}
+
 async function marketingForSlackLead(text: string, callId: string | null) {
+  if (isWebsiteLeadCard(text)) return websiteLeadMarketing(callId);
   const fromText = leadSourceFromText(text);
   const option =
     findSourceOption(fromText?.source ?? null) ?? findSourceOption(callrailTrackerSource(text));
@@ -171,8 +182,8 @@ export async function captureSlackMessage(supabase: SupabaseClient, event: Slack
         const current = Array.isArray(open.callrail_tags) ? (open.callrail_tags as string[]) : [];
         patch.callrail_tags = [...new Set([...current, ...parsed.tags])];
       }
-      // Later CallRail Slack cards often arrive after the Quo note — keep the tracker text and fill blank marketing.
-      if (text && /callrail\.com|To:\s*\*/i.test(text)) {
+      // Later CallRail / website Slack cards often arrive after the Quo note — keep the text and fill blank marketing.
+      if (text && (/callrail\.com|To:\s*\*/i.test(text) || isWebsiteLeadCard(text))) {
         const prior = String(open.case_detail ?? "");
         if (!prior.includes(text.slice(0, 120))) {
           patch.case_detail = `${prior}\n\n${text}`.trim().slice(0, 15000);
@@ -204,10 +215,10 @@ export async function captureSlackMessage(supabase: SupabaseClient, event: Slack
     }
   }
 
-  const website = /website lead to contact|new case is submitted/i.test(text);
+  const website = isWebsiteLeadCard(text) || /new case is submitted/i.test(text);
   const spoken = await languageForSlackLead(text, parsed.summary);
-  const marketing = website
-    ? { source: "Website", type: "Marketing", category: "Search" as const, callId: spoken.callId }
+  const marketing = isWebsiteLeadCard(text)
+    ? websiteLeadMarketing(spoken.callId)
     : await marketingForSlackLead(text, spoken.callId);
   const { data: created, error } = await supabase
     .from("leads")

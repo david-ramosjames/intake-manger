@@ -67,12 +67,30 @@ function textCorpus(lead: SourceLead): string {
   return [lead.summary, lead.case_detail, lead.source_note].filter(Boolean).join("\n");
 }
 
-/** Meta Form Slack cards beat a generic Facebook/Meta guess from CallRail or an old alias. */
-function preferMetaFormFromText(lead: SourceLead, current: SourcePatch | null): SourcePatch | null {
+/** Meta Form / Website Slack headers beat guesses pulled from story text (friend, family, email). */
+function preferCardSourceFromText(lead: SourceLead, current: SourcePatch | null): SourcePatch | null {
   const fromText = patchFromKnown(leadSourceFromText(textCorpus(lead))?.source ?? null, lead);
-  if (!fromText || fromText.source !== "Meta Form") return current;
-  if (!current?.source) return fromText;
-  if (current.source === "Facebook" || current.source === "Meta" || current.source === "Meta Form") return fromText;
+  if (!fromText) return current;
+  if (fromText.source === "Meta Form") {
+    if (!current?.source) return fromText;
+    if (current.source === "Facebook" || current.source === "Meta" || current.source === "Meta Form") return fromText;
+    return current;
+  }
+  if (fromText.source === "Website") {
+    if (!current?.source) return fromText;
+    // Narrative words like "family" or mailto lines must not keep a Referral/Email guess.
+    if (
+      current.source === "Website" ||
+      current.source === "Email" ||
+      current.source === "Friend" ||
+      current.source === "Family" ||
+      current.source === "Word of mouth" ||
+      current.type === "Referral"
+    ) {
+      return fromText;
+    }
+    return current;
+  }
   return current;
 }
 
@@ -81,7 +99,7 @@ export async function fillLeadSources(supabase: SupabaseClient, leads: SourceLea
   const needText: SourceLead[] = [];
   let filled = 0;
   for (const lead of leads) {
-    const current = preferMetaFormFromText(lead, patchFromKnown(lead.lead_source, lead));
+    const current = preferCardSourceFromText(lead, patchFromKnown(lead.lead_source, lead));
     if (current?.source) {
       // Normalize a known source and fill blank type/category. Do not overwrite a staff type.
       if (await saveSource(supabase, lead, current)) filled += 1;

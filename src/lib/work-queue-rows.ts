@@ -7,6 +7,7 @@ import { sequenceDayOne } from "@/lib/followup";
 import { loadStaff, suggestClientName, type StaffPerson } from "@/lib/identity";
 import { isLostLeadReason, visibleCloseSuggestion } from "@/lib/funnel";
 import { leadEntry, loadStaffTouchedIds } from "@/lib/lead-entry";
+import { fillLeadFacts } from "@/lib/lead-facts-fill";
 import { fillLeadSources } from "@/lib/lead-source-fill";
 import { daysSince, isSourceType, leadTitle, listAccident, listDetail, officialCaseType, slackMessageUrl, suggestedCaseType, type Lead } from "@/lib/leads";
 import { nextActionLines, nextActionMoment, type CallStep } from "@/lib/next-action";
@@ -443,6 +444,7 @@ export async function loadWorkQueueRows(
     ]);
 
   const leads = await applyLiveTextSequences(supabase, (leadRows ?? []) as ListLead[]);
+  await fillLeadFacts(supabase, leads);
   await fillLeadSources(supabase, leads);
   await fillTalkedWith(
     supabase,

@@ -1,3 +1,5 @@
+import { officialCaseType } from "./leads";
+
 export const QUALIFIED_YES = "QUALIFIED YES";
 export const QUALIFIED_NO = "QUALIFIED NO";
 
@@ -168,7 +170,8 @@ const CASE_TO_INJURY: Record<string, (typeof TYPE_TAGS)[number]> = {
 
 /** The injury tag follows the case type. They are one choice. */
 export function injuryTagForCaseType(caseType: string | null | undefined): string {
-  const text = String(caseType || "").trim().replace(/^T:\s*/i, "");
+  const official = officialCaseType(caseType);
+  const text = (official ?? String(caseType || "").trim()).replace(/^T:\s*/i, "");
   return CASE_TO_INJURY[text] ?? "";
 }
 

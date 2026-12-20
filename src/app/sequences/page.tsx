@@ -95,7 +95,7 @@ export default async function SequencesPage({
         <form action={saveCallrailTagSync} className="flex flex-wrap items-center gap-3">
           <label className="inline-flex items-center gap-2 text-slate-700">
             <input type="checkbox" name="callrail_tag_sync" value="yes" defaultChecked={tagSyncOn} />
-            Write CallRail tags and qualification each evening
+            Write CallRail tags and qualification at 2 PM and 10 PM
           </label>
           <button type="submit" className="rounded bg-brand px-2 py-1 text-xs font-medium text-navy">
             Save
@@ -112,8 +112,8 @@ export default async function SequencesPage({
         </form>
         <p className="text-xs text-slate-500">
           {tagSyncOn
-            ? "On. Tags and thumbs are written to calls and form submissions after 10:30 PM Central for leads from 12/15/2026 on. Older CallRail history stays manual. A change made in CallRail is left alone. Use Run now for a catch-up outside that window."
-            : "Off. Evening CallRail tags and qualification are not written. Turn the switch on before running a catch-up."}
+            ? "On. Tags and thumbs are written to calls and form submissions at 2 PM and 10 PM Central for leads from 12/15/2026 on. Older CallRail history stays manual. A change made in CallRail is left alone. Use Run now for a catch-up outside those times."
+            : "Off. CallRail tags and qualification are not written. Turn the switch on before running a catch-up."}
         </p>
         {syncNotice ? <p className="text-xs text-slate-700">{syncNotice}</p> : null}
       </div>

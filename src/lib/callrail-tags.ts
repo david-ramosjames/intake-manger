@@ -219,12 +219,13 @@ type SyncRow = {
   fingerprint: string | null;
   kind: string | null;
   qualification: string | null;
+  synced_at: string | null;
 };
 
 async function loadSync(supabase: SupabaseClient, callId: string): Promise<SyncRow | null> {
   const { data, error } = await supabase
     .from("callrail_tag_sync")
-    .select("tags, fingerprint, kind, qualification")
+    .select("tags, fingerprint, kind, qualification, synced_at")
     .eq("call_id", callId)
     .maybeSingle();
   if (error) throw new Error(error.message);
@@ -286,7 +287,7 @@ async function applyQualificationToLeadInteractions(
     const id = canonicalCallrailId(item.id);
     if (!id) continue;
     const prior = await loadSync(supabase, id);
-    if (prior?.kind === "user") continue;
+    if (prior?.kind === "user" || prior?.kind === "return") continue;
     const lastQual =
       prior?.qualification === "good_lead" || prior?.qualification === "not_a_lead"
         ? prior.qualification
@@ -327,7 +328,13 @@ async function writeInteraction(
     prior?.qualification === "good_lead" || prior?.qualification === "not_a_lead" ? prior.qualification : null;
   const sameTags = prior && fingerprintCallrailTags(prior.tags ?? []) === fingerprintCallrailTags(desired);
   const sameQual = (prior?.qualification ?? null) === qualification;
-  if (prior && (prior.kind === "lead" || prior.kind === "return") && sameTags && sameQual) return false;
+  // Calls synced before this fix could be stored as thumbs up while CallRail still
+  // showed previously_marked_good_lead, which has no thumbs on that call.
+  const recheckThumbs =
+    qualification === "good_lead" &&
+    Boolean(prior?.synced_at) &&
+    String(prior?.synced_at) < "2026-12-19T16:00:00.000Z";
+  if (prior && (prior.kind === "lead" || prior.kind === "return") && sameTags && sameQual && !recheckThumbs) return false;
 
   const lastWritten = prior && (prior.kind === "lead" || prior.kind === "return") ? (prior.tags ?? []) : null;
   const tagResult = await pushCallrailTags(id, tags, MANAGED, names, lastWritten);
@@ -358,11 +365,13 @@ async function writeInteraction(
   return tagResult === "written" || Boolean(qualification);
 }
 
-/** 10:30 PM through 11:50 PM Chicago, so the day's edits are in before tags are written. */
+/** 2:00 PM and 10:00 PM Chicago, with the same 80-minute catch-up the evening run used. */
 export function inCallrailTagWindow(now = new Date()): boolean {
   const parts = chicagoParts(now);
   const minute = parts.hour * 60 + parts.minute;
-  return minute >= 22 * 60 + 30 && minute < 23 * 60 + 50;
+  const afternoon = minute >= 14 * 60 && minute < 15 * 60 + 20;
+  const night = minute >= 22 * 60 && minute < 23 * 60 + 20;
+  return afternoon || night;
 }
 
 async function takeLock(supabase: SupabaseClient): Promise<boolean> {
@@ -392,8 +401,8 @@ function phoneKey(phone: string): string {
 }
 
 /**
- * First CallRail touch for this lead episode — including a 1-second hangup before the real talk.
- * Lead tags go on that earliest call; later calls in the window get NL: Return Call.
+ * Earliest CallRail touch in this lead episode. Used only when the lead has no linked call.
+ * The linked call keeps the lead tags. Every other call in the window is a return call.
  */
 function earliestCallInEpisode(
   calls: readonly TimedCall[],
@@ -415,14 +424,6 @@ function earliestCallInEpisode(
     })
     .sort((a, b) => new Date(a.startedAt).getTime() - new Date(b.startedAt).getTime());
   return siblings[0] ?? null;
-}
-
-async function earliestCallForLead(lead: TagLead): Promise<TimedCall | null> {
-  const phone = lead.phone_e164 || lead.phone || "";
-  const phoneE164 = toE164(phone) || (phoneTail(phone).length >= 10 ? `+1${phoneTail(phone)}` : "");
-  if (!phoneE164 || !lead.created_at || sharedPhone(lead)) return null;
-  const calls = await listCallsForPhone(phoneE164, dayOffset(lead.created_at, -1), dayOffset(lead.created_at, 22));
-  return earliestCallInEpisode(calls, phoneE164, lead.created_at);
 }
 
 async function syncLeadCalls(
@@ -453,22 +454,21 @@ async function syncLeadCalls(
       checked += 1;
       try {
         const returning = await earlierLead(supabase, lead);
-        // Hangup-then-callback: IM often stores the conversation call id. Lead tags still belong on the first touch.
-        const earliest = interactionKind === "call" && !returning ? await earliestCallForLead(lead) : null;
-        const callId = earliest?.id ?? linkedId;
+        // Lead qualification tags stay on the call Intake Manager linked. A hangup or callback is a return.
         const tags = returning ? returnCallTags() : tagsForLead(lead);
-        const qualification = returning ? qualificationForTags(tagsForLead(returning)) : qualificationForTags(tags);
+        const qualification = returning ? "not_a_lead" : qualificationForTags(tags);
         if (
           await writeInteraction(
             supabase,
-            callId,
+            linkedId,
             lead.id,
             tags,
             returning ? "return" : "lead",
             qualification,
             returning ? null : lead,
-            earliest?.startedAt ?? lead.created_at,
+            lead.created_at,
             catalog,
+            returning ? { allowQualDowngrade: true } : {},
           )
         ) {
           written += 1;
@@ -519,20 +519,16 @@ async function syncReturnCalls(
     const first = leads[0];
     const firstAt = new Date(String(first.created_at ?? "")).getTime();
     const firstCall = canonicalCallrailId(first.callrail_call_id);
-    // Return vs original must use the lead's created_at — not "earliest in the recent
-    // CallRail page". Older first calls fall outside the lookback, so a callback would
-    // wrongly look like the original and then get skipped when the lead predates sync start.
-    const returning =
-      Number.isFinite(firstAt) &&
-      started > firstAt + 15 * 60_000 &&
-      started - firstAt <= RETURN_CALL_WINDOW_MS;
     const earliest = earliestCallInEpisode(calls, phoneE164, first.created_at);
-    const isOriginal =
-      !returning &&
-      ((earliest != null && earliest.id === call.id) ||
-        (earliest == null &&
-          (firstCall === call.id ||
-            (firstCall == null && Number.isFinite(firstAt) && Math.abs(started - firstAt) <= 15 * 60_000))));
+    // The linked call is the original. With no link, the earliest touch is the original.
+    // Any other call in the window is a return, including a hangup or callback the same morning.
+    const originalId = firstCall && callrailInteractionKind(firstCall) === "call" ? firstCall : earliest?.id ?? null;
+    const inEpisode =
+      Number.isFinite(firstAt) &&
+      started >= firstAt - 15 * 60_000 &&
+      started - firstAt <= RETURN_CALL_WINDOW_MS;
+    const isOriginal = originalId != null ? call.id === originalId : inEpisode && Math.abs(started - firstAt) <= 15 * 60_000;
+    const returning = inEpisode && !isOriginal;
     const existing = [...leads].reverse().find((lead) => isExistingClientLead(lead)) ?? null;
     checked += 1;
     try {
@@ -565,17 +561,18 @@ async function syncReturnCalls(
             first.id,
             returnCallTags(),
             "return",
-            qualificationForTags(tagsForLead(first)),
+            "not_a_lead",
             null,
             call.startedAt,
             catalog,
+            { allowQualDowngrade: true },
           )
         ) {
           written += 1;
         }
         continue;
       }
-      // Original = earliest touch (incl. 1s hangup). Lead tags from IM go here even if talk was later.
+      // Only the original call gets the lead's qualification tags.
       if (isOriginal) {
         if (!leadSyncEligible(first)) continue;
         if (!firstCall) {
@@ -864,7 +861,7 @@ export async function syncCallrailTagsNightly(
 }> {
   if (!callrailConfigured()) return { skipped: "CallRail is not configured." };
   if (!(await callrailTagSyncEnabled(supabase))) return { skipped: "Evening CallRail tags are turned off." };
-  if (!options.force && !inCallrailTagWindow()) return { skipped: "Outside the evening tag window." };
+  if (!options.force && !inCallrailTagWindow()) return { skipped: "Outside the 2 PM and 10 PM tag windows." };
   if (!(await takeLock(supabase))) return { skipped: "Another tag sync is running." };
   try {
     let catalog: Map<string, string>;
@@ -886,6 +883,7 @@ export async function syncCallrailTagsNightly(
       written: recentForms.written + unlinked.written,
       failed: recentForms.failed + unlinked.failed,
     };
+    console.info("CallRail form tag sync", forms);
     return { leads, returns, forms };
   } finally {
     await releaseLock(supabase);

@@ -401,6 +401,40 @@ export type CallrailFormSubmission = {
   startedAt: string;
 };
 
+function formField(data: unknown, keys: string[]): string {
+  if (!data || typeof data !== "object" || Array.isArray(data)) return "";
+  const row = data as Record<string, unknown>;
+  for (const key of keys) {
+    const value = row[key];
+    if (typeof value === "string" && value.trim()) return value.trim();
+  }
+  return "";
+}
+
+/** External forms sometimes leave the top-level phone and email blank and keep them in form_data. */
+function formSubmissionFromRow(row: unknown): CallrailFormSubmission | null {
+  if (!row || typeof row !== "object") return null;
+  const form = row as {
+    id?: string;
+    customer_phone_number?: string;
+    customer_email?: string;
+    submitted_at?: string;
+    form_data?: unknown;
+  };
+  const id = canonicalCallrailId(String(form.id ?? ""));
+  const startedAt = String(form.submitted_at ?? "");
+  if (!id || !startedAt) return null;
+  const phone =
+    String(form.customer_phone_number ?? "").trim() ||
+    formField(form.form_data, ["phone", "phone_number", "customer_phone_number", "Phone"]);
+  const email = (
+    String(form.customer_email ?? "").trim() ||
+    formField(form.form_data, ["email", "customer_email", "Email"])
+  ).toLowerCase();
+  if (!phone && !email) return null;
+  return { id, phone, email, startedAt };
+}
+
 /** Inbound calls from the last few days, used to tag return calls in the evening. */
 export async function listRecentInboundCalls(days: number): Promise<CallrailInboundCall[]> {
   if (!callrailConfigured()) return [];
@@ -439,31 +473,20 @@ export async function listRecentFormSubmissions(days: number): Promise<CallrailF
   const start = isoDate(-Math.max(1, days));
   const end = isoDate(1);
   for (let page = 1; page <= 8; page += 1) {
-    // Only request CallRail "additional" fields. Default payload already has id, phone, email, submitted_at.
-    // Asking for default fields by name can strip id and skip every form.
+    // Do not pass fields=. CallRail can return only the requested names and drop
+    // the submission id, and then every form is skipped. The default payload
+    // already has id, phone, email, submitted_at, and form_data.
     const params = new URLSearchParams({
       start_date: start,
       end_date: end,
       per_page: "250",
       page: String(page),
-      fields: "lead_status,tags",
     });
     const payload = await callrail(`/form_submissions.json?${params.toString()}`);
     const list = Array.isArray(payload.form_submissions) ? payload.form_submissions : [];
     for (const row of list) {
-      const form = row as {
-        id?: string;
-        customer_phone_number?: string;
-        customer_email?: string;
-        submitted_at?: string;
-      };
-      const id = canonicalCallrailId(String(form.id ?? ""));
-      const phone = String(form.customer_phone_number ?? "").trim();
-      const email = String(form.customer_email ?? "").trim().toLowerCase();
-      const startedAt = String(form.submitted_at ?? "");
-      if (!id || !startedAt) continue;
-      if (!phone && !email) continue;
-      forms.push({ id, phone, email, startedAt });
+      const form = formSubmissionFromRow(row);
+      if (form) forms.push(form);
     }
     const total = Number(payload.total_pages ?? page);
     if (page >= total || list.length === 0) break;
@@ -499,7 +522,9 @@ export async function pushCallrailTags(
     console.warn("CallRail is missing tags; those were not written", id, missing.join(", "));
   }
   const path = callrailInteractionPath(id);
-  const payload = await callrail(path);
+  // Tags are omitted from a form submission unless requested. Without them, a
+  // write would replace tags already on the form.
+  const payload = await callrail(callrailInteractionKind(id) === "form" ? `${path}?fields=tags` : path);
   const current = tagNames(payload.tags);
   const currentManaged = managedTagsOnCall(current, managed);
   const lastResolved = lastWritten == null ? null : resolveExistingCallrailTags(lastWritten, names);
@@ -532,7 +557,9 @@ export type CallrailQualification = "good_lead" | "not_a_lead";
 export type SetCallrailQualificationResult = "written" | "unchanged" | "user_locked" | "preserved_up";
 
 function qualificationMatches(current: string, status: CallrailQualification): boolean {
-  if (status === "good_lead") return current === "good_lead" || current === "previously_marked_good_lead";
+  // previously_marked_good_lead means an earlier call was scored. This call still
+  // has no thumbs up until its own lead_status is good_lead.
+  if (status === "good_lead") return current === "good_lead";
   return current === "not_a_lead";
 }
 
@@ -562,9 +589,11 @@ export async function setCallrailQualification(
   ) {
     return "preserved_up";
   }
-  if (lastWritten == null) {
+  // An earlier interaction was scored good. That is not a person changing this call.
+  const priorScoreOnly = status === "good_lead" && current === "previously_marked_good_lead";
+  if (!priorScoreOnly && lastWritten == null) {
     if (qualificationSet(current) && !(options.allowDowngrade && status === "not_a_lead")) return "user_locked";
-  } else if (qualificationSet(current) && !qualificationMatches(current, lastWritten)) {
+  } else if (!priorScoreOnly && lastWritten != null && qualificationSet(current) && !qualificationMatches(current, lastWritten)) {
     if (!(options.allowDowngrade && status === "not_a_lead")) return "user_locked";
   }
   try {
@@ -574,7 +603,12 @@ export async function setCallrailQualification(
     });
   } catch (err) {
     const message = err instanceof Error ? err.message : "";
-    if (status === "good_lead" && message.includes("400")) return "unchanged";
+    if (status === "good_lead" && message.includes("400") && current === "previously_marked_good_lead") {
+      // CallRail rejects good_lead on a previously marked call until that prior score is cleared.
+      await callrail(path, { method: "PUT", body: JSON.stringify({ lead_status: null }) });
+      await callrail(path, { method: "PUT", body: JSON.stringify({ lead_status: "good_lead" }) });
+      return "written";
+    }
     throw err;
   }
   return "written";
@@ -631,19 +665,10 @@ export async function listFormSubmissionsForPhone(phone: string, startDate: stri
     const payload = await callrail(`/form_submissions.json?${params.toString()}`);
     const list = Array.isArray(payload.form_submissions) ? payload.form_submissions : [];
     for (const row of list) {
-      const form = row as {
-        id?: string;
-        customer_phone_number?: string;
-        customer_email?: string;
-        submitted_at?: string;
-      };
-      const id = canonicalCallrailId(String(form.id ?? ""));
-      const caller = String(form.customer_phone_number ?? "").trim();
-      const email = String(form.customer_email ?? "").trim().toLowerCase();
-      const startedAt = String(form.submitted_at ?? "");
-      if (!id || !caller || !startedAt) continue;
-      if (caller.replace(/\D/g, "").slice(-10) !== digits) continue;
-      forms.push({ id, phone: caller, email, startedAt });
+      const form = formSubmissionFromRow(row);
+      if (!form?.phone) continue;
+      if (form.phone.replace(/\D/g, "").slice(-10) !== digits) continue;
+      forms.push(form);
     }
     const total = Number(payload.total_pages ?? page);
     if (page >= total || list.length === 0) break;

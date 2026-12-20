@@ -340,10 +340,19 @@ const CASE_TYPE_ALIASES: Record<string, (typeof PI_CASE_TYPES)[number]> = {
   "18-wheeler": "Commercial / 18 Wheeler",
   pedestrian: "Pedestrian / Bicycle / Scooter",
   "slip and fall": "Premises Liability",
+  "slip and fall accident": "Premises Liability",
+  "resbalon y caida": "Premises Liability",
   premises: "Premises Liability",
   assault: "Other Injury",
   "work accident": "Work Injury",
   "work injury": "Work Injury",
+  "accidente en el trabajo": "Work Injury",
+  "accidente laboral": "Work Injury",
+  "accidente automovilistico": "Auto Accident",
+  "accidente de auto": "Auto Accident",
+  "accidente de carro": "Auto Accident",
+  "accidente de motocicleta": "Auto Accident",
+  "mordedura de perro": "Dog Bite",
   "workers comp": "TBD",
   "workers compensation": "TBD",
   "wrongful death": "Wrongful Death",
@@ -631,19 +640,46 @@ function usableAccident(value: string | null | undefined): string | null {
   return text;
 }
 
+function foldCaseText(value: string): string {
+  return value
+    .replace(/&amp;/gi, "&")
+    .normalize("NFD")
+    .replace(/\p{M}/gu, "")
+    .replace(/&/g, " and ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function premisesNarrative(body: string): boolean {
+  if (/\b(?:slip(?:ped)?[\s-]*and[\s-]*fall|slip(?:ped)? and fell|trip(?:ped)?(?:[\s-]*and[\s-]*)?fell|trip[\s-]*and[\s-]*fall|premises liability|wet floor|resbalon y caida)\b/i.test(body)) {
+    return true;
+  }
+  if (/\b(?:fell|falling|fall)\b.{0,48}\b(?:floor|stairs|steps|sidewalk|store|restaurant|apartment|landlord|property|premises|kitchen|parking lot|hotel)\b/i.test(body)) {
+    return true;
+  }
+  if (/\b(?:landlord|rented (?:home|house|apartment)|apartment complex|someone'?s property|nursing home)\b/i.test(body) && /\b(?:injur(?:y|ed|ies)|hurt|fell|fall|falling|burn|shock)\b/i.test(body)) {
+    return true;
+  }
+  return false;
+}
+
+export function inferredCaseType(summary: string | null | undefined, caseDetail?: string | null): string | null {
+  return narrativeCaseType(`${summary ?? ""}\n${caseDetail ?? ""}`);
+}
+
 function narrativeCaseType(text: string | null | undefined): string | null {
-  const body = text ?? "";
+  const body = foldCaseText(text ?? "");
   if (/\b(?:child abuse|sexual assault|molest)\b/i.test(body)) return "Sexual Assault / Child Abuse";
-  if (/\bdog bite|bitten by (?:a |the )?(?:\w+ )?dog|attacked by (?:a |the )?(?:\w+ )?dogs?\b/i.test(body)) return "Dog Bite";
+  if (/\bdog bite|bitten by (?:a |the )?(?:\w+ )?dog|attacked by (?:a |the )?(?:\w+ )?dogs?\b|mordedura de perro\b/i.test(body)) return "Dog Bite";
   if (/\bwrongful death\b/i.test(body)) return "Wrongful Death";
   if (/\b(?:medical malpractice|med\s*mal|surgical error)\b/i.test(body)) return "TBD";
   if (/\bworkers?'?\s*comp(?:ensation)?\b/i.test(body)) return "TBD";
-  if (/\b(?:work(?:place)? (?:accident|injury)|injured at work)\b/i.test(body)) return "Work Injury";
+  if (/\b(?:work(?:place)? (?:accident|injury)|injured at work|at work|on the job|accidente en el trabajo|accidente laboral)\b/i.test(body)) return "Work Injury";
   if (/\b(?:18-?\s*wheeler|tractor-?trailer|commercial truck|truck accident)\b/i.test(body)) return "Commercial / 18 Wheeler";
   if (/\b(?:pedestrian|bicycle|scooter)\b/i.test(body)) return "Pedestrian / Bicycle / Scooter";
   if (/\b(?:no injuries|property damage only)\b/i.test(body)) return "TBD";
-  if (/\b(?:car accident|auto accident|rear-?ended|motorcycle|other driver|hit and run)\b/i.test(body)) return "Auto Accident";
-  if (/\b(?:slip(?:ped)? and fall|premises liability|wet floor)\b/i.test(body)) return "Premises Liability";
+  if (/\b(?:car accident|auto accident|rear-?ended|motorcycle|other driver|hit and run|accidente automovilistico|accidente de (?:auto|carro|motocicleta))\b/i.test(body)) return "Auto Accident";
+  if (premisesNarrative(body)) return "Premises Liability";
   if (/\b(?:immigration|divorce|child support|criminal defense|family law)\b/i.test(body)) return "Non-PI Legal Matter";
   if (/\b(?:injur(?:y|ed|ies)|hurt)\b/i.test(body)) return "Other Injury";
   return null;
@@ -657,10 +693,11 @@ export function isPiCaseType(value: string | null | undefined): boolean {
 export function officialCaseType(value: string | null | undefined): (typeof PI_CASE_TYPES)[number] | "Unknown / No Response" | null {
   const raw = usableFact(value);
   if (!raw) return null;
-  const text = raw.replace(/^t:\s*/i, "").trim();
+  const text = foldCaseText(raw.replace(/^t:\s*/i, ""));
   if (!text) return null;
-  if (text.toLowerCase() === "unknown / no response") return "Unknown / No Response";
-  return CASE_TYPE_ALIASES[text.toLowerCase()] ?? PI_CASE_TYPES.find((item) => item.toLowerCase() === text.toLowerCase()) ?? null;
+  const key = text.toLowerCase();
+  if (key === "unknown / no response") return "Unknown / No Response";
+  return CASE_TYPE_ALIASES[key] ?? PI_CASE_TYPES.find((item) => item.toLowerCase() === key) ?? null;
 }
 
 /** Case types for a dropdown. Only the standard list. Unknown is not offered. */
@@ -673,9 +710,15 @@ export function canonicalCaseType(value: string | null | undefined): string | nu
 }
 
 export function suggestedCaseType(lead: { case_type: string | null; case_detail?: string | null; summary?: string | null }): string {
+  const official = officialCaseType(lead.case_type);
+  const inferred = narrativeCaseType(`${lead.summary ?? ""}\n${lead.case_detail ?? ""}`);
+  if (official && official !== "Unknown / No Response" && official !== "Other Injury") return official;
+  if (inferred && inferred !== "Other Injury") return inferred;
+  if (official && official !== "Unknown / No Response") return official;
+  if (inferred) return inferred;
   const stored = canonicalCaseType(lead.case_type);
   if (stored && stored.length <= 40) return stored;
-  return narrativeCaseType(`${lead.summary ?? ""}\n${lead.case_detail ?? ""}`) ?? "";
+  return "";
 }
 
 export function listAccident(lead: { case_type: string | null; case_detail?: string | null }): string {
@@ -713,7 +756,7 @@ function displayName(raw: string, phone: string | null): string {
   return name.replace(/\s*[-–—]\s*$/, "").trim();
 }
 
-const NAME_UNAVAILABLE = /^(n\/a|n\.a\.?|na|none|unknown|no name|not captured|not available)$/i;
+const NAME_UNAVAILABLE = /^(n\/a|n\.a\.?|na|none|unknown|no name|not captured|not available|wireless caller|unknown caller|caller)$/i;
 
 export function nameIsUnavailable(value: string | null | undefined): boolean {
   return NAME_UNAVAILABLE.test((value ?? "").trim());

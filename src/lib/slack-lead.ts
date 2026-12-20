@@ -1,5 +1,5 @@
 import { toE164 } from "./phone";
-import type { LeadArrival, LeadKind } from "./leads";
+import { officialCaseType, type LeadArrival, type LeadKind } from "./leads";
 
 export type ParsedSlackLead = {
   kind: LeadKind;
@@ -21,7 +21,7 @@ const JUNK = /^(null|undefined|none|n\/a|na|-)$/i;
 function cleanName(value: string | undefined): string | null {
   const name = value?.replace(/\s+/g, " ").trim() ?? "";
   if (name.length < 3 || JUNK.test(name)) return null;
-  if (/^(the|caller|an|employee)$/i.test(name)) return null;
+  if (/^(the|caller|an|employee|wireless caller|unknown caller)$/i.test(name)) return null;
   if (/ramos|legal assistant/i.test(name)) return null;
   return name;
 }
@@ -29,8 +29,15 @@ function cleanName(value: string | undefined): string | null {
 export function nameFromSummary(summary: string | null | undefined): string | null {
   const text = summary?.trim() ?? "";
   if (!text) return null;
+  const injured = text.match(
+    /(?:calling|called|call)\s+(?:for|on behalf of)\s+(?:her|his|their)\s+(?:adult\s+)?(?:son|daughter|husband|wife|mother|father|brother|sister|child|grandson|granddaughter),?\s+([A-Z][A-Za-z'’.-]+(?:\s+[A-Z][A-Za-z'’.-]+){0,3})/,
+  )?.[1];
+  const injuredName = cleanName(injured);
+  if (injuredName) return injuredName;
   const patterns = [
     /the caller,\s+([A-Za-z][A-Za-z'’. -]{1,60}?),/i,
+    /(?:inquiry|call)\s+from\s+([A-Z][A-Za-z'’.-]+(?:\s+[A-Z][A-Za-z'’.-]+){0,3})/,
+    /identified (?:herself|himself|themself) as\s+([A-Z][A-Za-z'’.-]+(?:\s+[A-Z][A-Za-z'’.-]+){0,3})/,
     /spoke with\s+([A-Z][A-Za-z'’. -]{1,40})/,
     /contacted\s+([A-Z][A-Za-z'’. -]{1,40})/,
   ];
@@ -121,8 +128,15 @@ export function parseSlackLead(text: string): ParsedSlackLead {
     summary: (summaryBlock || caseDetails || body).slice(0, 2000),
     quoLink: quo,
     tags,
-    caseType: accident && !/^other$/i.test(accident) ? accident : null,
+    caseType: storedAccident(accident),
   };
+}
+
+function storedAccident(accident: string | null): string | null {
+  if (!accident || /^(other|otro|otra)$/i.test(accident.trim())) return null;
+  const official = officialCaseType(accident);
+  if (official && official !== "Unknown / No Response") return official;
+  return accident;
 }
 
 /** Quo posts these after classifying a call. They must not open a new work-queue lead. */

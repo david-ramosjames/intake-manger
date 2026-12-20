@@ -1,11 +1,11 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { enrollFollowUp } from "./followup";
-import { callrailTrackerSource, isWebsiteLeadCard, leadSourceFromText, looksLikePersonName, slackMessageUrl } from "./leads";
+import { callrailTrackerSource, inferredCaseType, isWebsiteLeadCard, leadSourceFromText, looksLikePersonName, nameIsUnavailable, officialCaseType, slackMessageUrl } from "./leads";
 import { callrailCallId, languageForCallrailId, marketingSourceForCallrailId } from "./callrail";
 import { inferPreferredLanguage, type PreferredLanguage } from "./preferred-language";
 import { findSourceOption } from "./source-options";
 import { isPlaceholderOwner } from "./talked-with";
-import { parseSlackLead, leadIsClosed, slackPostDisposition } from "./slack-lead";
+import { parseSlackLead, leadIsClosed, nameFromSummary, slackPostDisposition } from "./slack-lead";
 import { LEAD_CHANNEL_ID, readSlackEmail } from "./slack";
 import {
   emailsIn,
@@ -40,6 +40,20 @@ async function languageForSlackLead(
   const inferred = inferPreferredLanguage({ text, summary });
   if (inferred || !callId) return { language: inferred, callId };
   return { language: await languageForCallrailId(callId), callId };
+}
+
+function capturedLeadName(parsedName: string | null, summary: string | null, text: string): string | null {
+  if (parsedName && looksLikePersonName(parsedName) && !nameIsUnavailable(parsedName)) return parsedName;
+  const fromSummary = nameFromSummary(summary) ?? nameFromSummary(text);
+  return fromSummary && looksLikePersonName(fromSummary) ? fromSummary : null;
+}
+
+function capturedCaseType(parsedType: string | null, summary: string | null, text: string): string | null {
+  const official = officialCaseType(parsedType);
+  const inferred = inferredCaseType(summary, text);
+  if (official && official !== "Unknown / No Response" && official !== "Other Injury" && official !== "TBD") return official;
+  if (inferred && inferred !== "TBD") return inferred;
+  return official ?? parsedType;
 }
 
 function websiteLeadMarketing(callId: string | null = null) {
@@ -158,7 +172,7 @@ export async function captureSlackMessage(supabase: SupabaseClient, event: Slack
     const { data: openLeads } = await supabase
       .from("leads")
       .select(
-        "id, signed_case, case_id, lead_status, lead_name, phone, email, summary, owner_name, quo_link, callrail_tags, callrail_call_id, lead_source, source_type, source_category, case_detail, preferred_language, test",
+        "id, signed_case, case_id, lead_status, lead_name, phone, email, summary, case_type, owner_name, quo_link, callrail_tags, callrail_call_id, lead_source, source_type, source_category, case_detail, preferred_language, test",
       )
       .eq("phone_e164", parsed.phoneE164)
       .order("created_at", { ascending: false })
@@ -167,7 +181,19 @@ export async function captureSlackMessage(supabase: SupabaseClient, event: Slack
     const open = matches.find((lead) => !leadIsClosed(lead)) ?? matches[0];
     if (open) {
       const patch: Record<string, unknown> = {};
-      if (!open.lead_name && parsed.name && looksLikePersonName(parsed.name)) patch.lead_name = parsed.name;
+      const incomingName = capturedLeadName(parsed.name, parsed.summary, text);
+      if ((!open.lead_name || nameIsUnavailable(open.lead_name)) && incomingName) patch.lead_name = incomingName;
+      const incomingType = capturedCaseType(parsed.caseType, parsed.summary, `${open.case_detail ?? ""}\n${text}`);
+      const storedType = officialCaseType(open.case_type);
+      if (incomingType && !storedType) patch.case_type = incomingType;
+      else if (
+        incomingType &&
+        incomingType !== "Other Injury" &&
+        incomingType !== "TBD" &&
+        (storedType === "Other Injury" || storedType === "TBD")
+      ) {
+        patch.case_type = incomingType;
+      }
       if (!open.phone && parsed.phone) {
         patch.phone = parsed.phone;
         patch.phone_e164 = parsed.phoneE164;
@@ -224,7 +250,7 @@ export async function captureSlackMessage(supabase: SupabaseClient, event: Slack
     .from("leads")
     .insert({
       lead_date: new Date().toISOString().slice(0, 10),
-      lead_name: looksLikePersonName(parsed.name) ? parsed.name : null,
+      lead_name: capturedLeadName(parsed.name, parsed.summary, text),
       phone: parsed.phone,
       phone_e164: parsed.phoneE164,
       email: parsed.email,
@@ -235,7 +261,7 @@ export async function captureSlackMessage(supabase: SupabaseClient, event: Slack
       lead_status: "New",
       kind: parsed.kind,
       arrival: parsed.arrival,
-      case_type: parsed.caseType,
+      case_type: capturedCaseType(parsed.caseType, parsed.summary, text),
       summary: parsed.summary,
       case_detail: text.slice(0, 15000) || null,
       preferred_language: spoken.language,

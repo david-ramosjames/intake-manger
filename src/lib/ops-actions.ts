@@ -2693,7 +2693,7 @@ export async function saveCallrailTagSync(formData: FormData) {
   revalidatePath("/sequences");
 }
 
-/** Runs the CallRail tag sync now, outside the evening window. */
+/** Runs the CallRail tag sync now, outside the 2 PM and 10 PM windows. */
 export async function runCallrailTagSyncNow() {
   await requireAdmin();
   if (!callrailConfigured()) {

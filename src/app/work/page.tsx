@@ -26,6 +26,7 @@ import { requireStaff } from "@/lib/session";
 import { DASHBOARD_RELEASE_DAY, loadNavTiles, type QueueFocus } from "@/lib/dashboard";
 import { loadPropertyDamageGuides } from "@/lib/property-damage-guides";
 import { DEFAULT_REFERRAL_SMS, type ReferralDestination } from "@/lib/referrals";
+import { fillLeadFacts } from "@/lib/lead-facts-fill";
 import { applyLiveTextSequences } from "@/lib/sms-followup";
 import { docketBaseUrl } from "@/lib/supabase/config";
 
@@ -742,6 +743,7 @@ export default async function LeadListPage({
       return [filed];
     }),
   );
+  await fillLeadFacts(supabase, queueLeads);
   const rows = queueLeads.map((lead) => {
     const cycle = leadCycle(lead, talked.has(lead.id) ? [{ type: "call", direction: "inbound" }] : []);
     const age = daysSince(lead.lead_date ?? lead.created_at);

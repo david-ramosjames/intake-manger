@@ -130,6 +130,8 @@ export function callrailInteractionKind(id: string | null | undefined): "call" |
   if (!value) return null;
   if (value.startsWith("CAL")) return "call";
   if (value.startsWith("FOR")) return "form";
+  // Some form-submission payloads use a bare numeric id instead of the FOR prefix.
+  if (/^\d+$/.test(value)) return "form";
   return null;
 }
 
@@ -392,7 +394,32 @@ export type CallrailInboundCall = {
   id: string;
   phone: string;
   startedAt: string;
+  /** Call length in seconds. Used to tell a long intake call from a later callback. */
+  durationSeconds: number | null;
 };
+
+function inboundCallFromRow(row: unknown): CallrailInboundCall | null {
+  if (!row || typeof row !== "object") return null;
+  const call = row as {
+    id?: string;
+    customer_phone_number?: string;
+    start_time?: string;
+    direction?: string;
+    duration?: number | string | null;
+  };
+  const id = canonicalCallrailId(String(call.id ?? ""));
+  const phone = String(call.customer_phone_number ?? "").trim();
+  const startedAt = String(call.start_time ?? "");
+  if (!id || !phone || !startedAt) return null;
+  if (call.direction && call.direction !== "inbound") return null;
+  const duration = Number(call.duration);
+  return {
+    id,
+    phone,
+    startedAt,
+    durationSeconds: Number.isFinite(duration) && duration >= 0 ? duration : null,
+  };
+}
 
 export type CallrailFormSubmission = {
   id: string;
@@ -426,7 +453,16 @@ function formSubmissionFromRow(row: unknown): CallrailFormSubmission | null {
   if (!id || !startedAt) return null;
   const phone =
     String(form.customer_phone_number ?? "").trim() ||
-    formField(form.form_data, ["phone", "phone_number", "customer_phone_number", "Phone"]);
+    formField(form.form_data, [
+      "phone",
+      "phone_number",
+      "Phone Number",
+      "phone number",
+      "customer_phone_number",
+      "Phone",
+      "mobile",
+      "tel",
+    ]);
   const email = (
     String(form.customer_email ?? "").trim() ||
     formField(form.form_data, ["email", "customer_email", "Email"])
@@ -452,13 +488,8 @@ export async function listRecentInboundCalls(days: number): Promise<CallrailInbo
     const payload = await callrail(`/calls.json?${params.toString()}`);
     const list = Array.isArray(payload.calls) ? payload.calls : [];
     for (const row of list) {
-      const call = row as { id?: string; customer_phone_number?: string; start_time?: string; direction?: string };
-      const id = canonicalCallrailId(String(call.id ?? ""));
-      const phone = String(call.customer_phone_number ?? "").trim();
-      const startedAt = String(call.start_time ?? "");
-      if (!id || !phone || !startedAt) continue;
-      if (call.direction && call.direction !== "inbound") continue;
-      calls.push({ id, phone, startedAt });
+      const call = inboundCallFromRow(row);
+      if (call) calls.push(call);
     }
     const total = Number(payload.total_pages ?? page);
     if (page >= total || list.length === 0) break;
@@ -632,14 +663,10 @@ export async function listCallsForPhone(phone: string, startDate: string, endDat
     const payload = await callrail(`/calls.json?${params.toString()}`);
     const list = Array.isArray(payload.calls) ? payload.calls : [];
     for (const row of list) {
-      const call = row as { id?: string; customer_phone_number?: string; start_time?: string; direction?: string };
-      const id = canonicalCallrailId(String(call.id ?? ""));
-      const caller = String(call.customer_phone_number ?? "").trim();
-      const startedAt = String(call.start_time ?? "");
-      if (!id || !caller || !startedAt) continue;
-      if (call.direction && call.direction !== "inbound") continue;
-      if (caller.replace(/\D/g, "").slice(-10) !== digits) continue;
-      calls.push({ id, phone: caller, startedAt });
+      const call = inboundCallFromRow(row);
+      if (!call) continue;
+      if (call.phone.replace(/\D/g, "").slice(-10) !== digits) continue;
+      calls.push(call);
     }
     const total = Number(payload.total_pages ?? page);
     if (page >= total || list.length === 0) break;

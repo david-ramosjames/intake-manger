@@ -219,7 +219,11 @@ export async function captureSlackMessage(supabase: SupabaseClient, event: Slack
       if (open.preferred_language !== "en" && open.preferred_language !== "es" && spoken.language) {
         patch.preferred_language = spoken.language;
       }
-      if (!open.callrail_call_id && spoken.callId) patch.callrail_call_id = spoken.callId;
+      if (!open.callrail_call_id) {
+        // A later callback must not become the linked call when the intake card is already on the lead.
+        const kept = callrailCallId(String(open.case_detail ?? "")) || spoken.callId;
+        if (kept) patch.callrail_call_id = kept;
+      }
       if (!open.lead_source) {
         const marketing = await marketingForSlackLead(text, spoken.callId);
         if (marketing) {

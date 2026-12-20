@@ -33,6 +33,11 @@ import {
 } from "./tags";
 
 const RETURN_CALL_WINDOW_MS = 21 * 24 * 60 * 60 * 1000;
+/** Intake Manager often creates the lead when the call ends. A long first call can start hours earlier. */
+const ORIGINAL_CALL_LOOKBACK_MS = 6 * 60 * 60 * 1000;
+const ORIGINAL_CALL_AFTER_MS = 15 * 60 * 1000;
+/** A website form can sit in CallRail well before Slack creates the Intake Manager lead. */
+const FORM_ORIGINAL_WINDOW_MS = 24 * 60 * 60 * 1000;
 /** CallRail history before this Chicago day stays manual. The evening sync never rewrites it. */
 export const CALLRAIL_SYNC_START_DAY = "2026-12-15";
 const CALLRAIL_SYNC_START_ISO = "2026-12-15T06:00:00.000Z";
@@ -282,7 +287,7 @@ async function applyQualificationToLeadInteractions(
     if (!callrailSyncEligibleDay(item.startedAt)) continue;
     const at = new Date(item.startedAt).getTime();
     if (!Number.isFinite(at)) continue;
-    if (at < started - 15 * 60_000) continue;
+    if (at < started - ORIGINAL_CALL_LOOKBACK_MS) continue;
     if (at - started > RETURN_CALL_WINDOW_MS) continue;
     const id = canonicalCallrailId(item.id);
     if (!id) continue;
@@ -391,7 +396,7 @@ async function releaseLock(supabase: SupabaseClient) {
   await supabase.from("callrail_tag_state").update({ locked_until: null }).eq("id", "nightly");
 }
 
-type TimedCall = { id: string; phone: string; startedAt: string };
+type TimedCall = { id: string; phone: string; startedAt: string; durationSeconds?: number | null };
 
 function phoneKey(phone: string): string {
   const e164 = toE164(phone);
@@ -400,11 +405,19 @@ function phoneKey(phone: string): string {
   return tail.length >= 10 ? `+1${tail}` : phone;
 }
 
+function callEndMs(call: TimedCall): number {
+  const start = new Date(call.startedAt).getTime();
+  const duration = Number(call.durationSeconds);
+  if (!Number.isFinite(start)) return NaN;
+  return start + (Number.isFinite(duration) && duration > 0 ? duration * 1000 : 0);
+}
+
 /**
- * Earliest CallRail touch in this lead episode. Used only when the lead has no linked call.
- * The linked call keeps the lead tags. Every other call in the window is a return call.
+ * The intake call for this lead. Slack and Quo usually create the lead when that call ends,
+ * so the original is the call whose end is closest to lead creation — not a later callback,
+ * and not merely whichever call id happened to be stored.
  */
-function earliestCallInEpisode(
+function originalCallInEpisode(
   calls: readonly TimedCall[],
   phoneE164: string,
   leadCreatedAt: string | null | undefined,
@@ -418,18 +431,49 @@ function earliestCallInEpisode(
     .filter((call) => {
       const at = new Date(call.startedAt).getTime();
       if (!Number.isFinite(at)) return false;
-      if (at < created - 15 * 60_000) return false;
-      if (at - created > RETURN_CALL_WINDOW_MS) return false;
+      if (at < created - ORIGINAL_CALL_LOOKBACK_MS) return false;
+      if (at > created + ORIGINAL_CALL_AFTER_MS) return false;
       return true;
     })
-    .sort((a, b) => new Date(a.startedAt).getTime() - new Date(b.startedAt).getTime());
+    .sort((a, b) => Math.abs(callEndMs(a) - created) - Math.abs(callEndMs(b) - created));
   return siblings[0] ?? null;
+}
+
+function callStartedAfterLead(call: TimedCall | undefined, leadCreatedAt: string | null | undefined): boolean {
+  if (!call || !leadCreatedAt) return false;
+  const started = new Date(call.startedAt).getTime();
+  const created = new Date(leadCreatedAt).getTime();
+  return Number.isFinite(started) && Number.isFinite(created) && started > created + ORIGINAL_CALL_AFTER_MS;
+}
+
+async function linkOriginalCall(supabase: SupabaseClient, lead: TagLead, callId: string) {
+  const current = canonicalCallrailId(lead.callrail_call_id);
+  if (!callId || current === callId) return;
+  const { error } = await supabase.from("leads").update({ callrail_call_id: callId }).eq("id", lead.id);
+  if (!error) lead.callrail_call_id = callId;
+}
+
+async function resolveOriginalCall(
+  lead: TagLead,
+  recentCalls: readonly TimedCall[],
+): Promise<TimedCall | null> {
+  const phone = lead.phone_e164 || lead.phone || "";
+  const key = phoneKey(phone);
+  if (!phone || !key || sharedPhone(lead)) return null;
+  const fromRecent = originalCallInEpisode(recentCalls, key, lead.created_at);
+  if (fromRecent) return fromRecent;
+  const linkedId = canonicalCallrailId(lead.callrail_call_id);
+  const linked = recentCalls.find((call) => call.id === linkedId);
+  if (!callStartedAfterLead(linked, lead.created_at) || !lead.created_at) return null;
+  const around = await listCallsForPhone(phone, dayOffset(lead.created_at, -1), dayOffset(lead.created_at, 2));
+  return originalCallInEpisode(around, key, lead.created_at);
 }
 
 async function syncLeadCalls(
   supabase: SupabaseClient,
   limit: number,
   catalog: Map<string, string>,
+  recentCalls: readonly TimedCall[],
 ): Promise<{ checked: number; written: number; failed: number }> {
   let checked = 0;
   let written = 0;
@@ -454,24 +498,47 @@ async function syncLeadCalls(
       checked += 1;
       try {
         const returning = await earlierLead(supabase, lead);
-        // Lead qualification tags stay on the call Intake Manager linked. A hangup or callback is a return.
+        const original = returning ? null : await resolveOriginalCall(lead, recentCalls);
+        const targetId = original?.id ?? linkedId;
+        if (original) await linkOriginalCall(supabase, lead, original.id);
+        // Lead qualification tags stay on the intake call. A hangup or callback is a return.
         const tags = returning ? returnCallTags() : tagsForLead(lead);
         const qualification = returning ? "not_a_lead" : qualificationForTags(tags);
         if (
           await writeInteraction(
             supabase,
-            linkedId,
+            targetId,
             lead.id,
             tags,
             returning ? "return" : "lead",
             qualification,
             returning ? null : lead,
-            lead.created_at,
+            original?.startedAt ?? lead.created_at,
             catalog,
             returning ? { allowQualDowngrade: true } : {},
           )
         ) {
           written += 1;
+        }
+        if (!returning && linkedId !== targetId && callrailInteractionKind(linkedId) === "call") {
+          const linked = recentCalls.find((call) => call.id === linkedId);
+          const followUp = isExistingClientLead(lead) ? existingClientTags() : returnCallTags();
+          if (
+            await writeInteraction(
+              supabase,
+              linkedId,
+              lead.id,
+              followUp,
+              "return",
+              "not_a_lead",
+              null,
+              linked?.startedAt ?? lead.created_at,
+              catalog,
+              { allowQualDowngrade: true },
+            )
+          ) {
+            written += 1;
+          }
         }
       } catch (err) {
         failed += 1;
@@ -487,15 +554,8 @@ async function syncReturnCalls(
   supabase: SupabaseClient,
   limit: number,
   catalog: Map<string, string>,
-  days = 2,
+  calls: readonly TimedCall[],
 ): Promise<{ checked: number; written: number; failed: number }> {
-  let calls: Awaited<ReturnType<typeof listRecentInboundCalls>>;
-  try {
-    calls = await listRecentInboundCalls(days);
-  } catch (err) {
-    console.error("CallRail return-call list failed", err instanceof Error ? err.message : err);
-    return { checked: 0, written: 0, failed: 1 };
-  }
   let checked = 0;
   let written = 0;
   let failed = 0;
@@ -519,13 +579,14 @@ async function syncReturnCalls(
     const first = leads[0];
     const firstAt = new Date(String(first.created_at ?? "")).getTime();
     const firstCall = canonicalCallrailId(first.callrail_call_id);
-    const earliest = earliestCallInEpisode(calls, phoneE164, first.created_at);
-    // The linked call is the original. With no link, the earliest touch is the original.
-    // Any other call in the window is a return, including a hangup or callback the same morning.
-    const originalId = firstCall && callrailInteractionKind(firstCall) === "call" ? firstCall : earliest?.id ?? null;
+    const timedOriginal = originalCallInEpisode(calls, phoneE164, first.created_at);
+    // The intake call is the one that ended when the lead was created. A stored id can
+    // point at a later callback, and a long first call can start well before the lead row.
+    const originalId =
+      timedOriginal?.id ?? (firstCall && callrailInteractionKind(firstCall) === "call" ? firstCall : null);
     const inEpisode =
       Number.isFinite(firstAt) &&
-      started >= firstAt - 15 * 60_000 &&
+      started >= firstAt - ORIGINAL_CALL_LOOKBACK_MS &&
       started - firstAt <= RETURN_CALL_WINDOW_MS;
     const isOriginal = originalId != null ? call.id === originalId : inEpisode && Math.abs(started - firstAt) <= 15 * 60_000;
     const returning = inEpisode && !isOriginal;
@@ -667,7 +728,7 @@ async function syncFormSubmissions(
         .from("leads")
         .select(LEAD_COLUMNS)
         .eq("phone_e164", phoneE164)
-        .order("created_at", { ascending: true })
+        .order("created_at", { ascending: false })
         .limit(20);
       if (error) throw new Error(error.message);
       leads = (data ?? []) as TagLead[];
@@ -677,7 +738,7 @@ async function syncFormSubmissions(
         .from("leads")
         .select(LEAD_COLUMNS)
         .ilike("email", formEmail)
-        .order("created_at", { ascending: true })
+        .order("created_at", { ascending: false })
         .limit(20);
       if (error) throw new Error(error.message);
       leads = (data ?? []) as TagLead[];
@@ -685,92 +746,72 @@ async function syncFormSubmissions(
     if (!leads.length) continue;
     const started = new Date(form.startedAt).getTime();
     if (!Number.isFinite(started)) continue;
-    const first = leads[0];
-    const firstAt = new Date(String(first.created_at ?? "")).getTime();
-    const existing = [...leads].reverse().find((lead) => isExistingClientLead(lead)) ?? null;
-    const returning =
-      Number.isFinite(firstAt) &&
-      started > firstAt + 15 * 60_000 &&
-      started - firstAt <= RETURN_CALL_WINDOW_MS;
-    const nearOriginal =
-      !returning && Number.isFinite(firstAt) && Math.abs(started - firstAt) <= 15 * 60_000 && leadSyncEligible(first);
+    const eligible = leads.filter((lead) => leadSyncEligible(lead));
+    const creator =
+      [...eligible]
+        .filter((lead) => {
+          const created = new Date(String(lead.created_at ?? "")).getTime();
+          return Number.isFinite(created) && Math.abs(started - created) <= FORM_ORIGINAL_WINDOW_MS;
+        })
+        .sort((a, b) => {
+          const left = Math.abs(started - new Date(String(a.created_at ?? "")).getTime());
+          const right = Math.abs(started - new Date(String(b.created_at ?? "")).getTime());
+          return left - right;
+        })[0] ?? null;
+    const prior =
+      eligible.find((lead) => {
+        const created = new Date(String(lead.created_at ?? "")).getTime();
+        return Number.isFinite(created) && created <= started && started - created <= RETURN_CALL_WINDOW_MS;
+      }) ?? null;
+    const existing = leads.find((lead) => isExistingClientLead(lead)) ?? null;
+    const original = Boolean(creator && started <= new Date(String(creator.created_at ?? "")).getTime() + 3 * 60 * 60_000);
     checked += 1;
     try {
-      if (returning && existing) {
+      if (original && creator) {
+        const tags = tagsForLead(creator);
         if (
           await writeInteraction(
             supabase,
             form.id,
-            existing.id,
-            existingClientTags(),
-            "return",
-            "not_a_lead",
-            null,
-            form.startedAt,
-            catalog,
-            { allowQualDowngrade: true },
-          )
-        ) {
-          written += 1;
-        }
-        continue;
-      }
-      if (returning || nearOriginal) {
-        const tags = nearOriginal ? tagsForLead(first) : returnCallTags();
-        const qualification = nearOriginal
-          ? qualificationForTags(tags)
-          : qualificationForTags(tagsForLead(first));
-        if (
-          await writeInteraction(
-            supabase,
-            form.id,
-            first.id,
+            creator.id,
             tags,
-            nearOriginal ? "lead" : "return",
-            qualification,
-            nearOriginal ? first : null,
+            "lead",
+            qualificationForTags(tags),
+            creator,
             form.startedAt,
             catalog,
           )
         ) {
           written += 1;
-          if (nearOriginal && !first.callrail_call_id) {
+          if (!creator.callrail_call_id) {
             await supabase
               .from("leads")
               .update({ callrail_call_id: form.id })
-              .eq("id", first.id)
+              .eq("id", creator.id)
               .is("callrail_call_id", null);
           }
         }
         continue;
       }
-      const owner = [...leads].reverse().find((lead) => {
-        const created = new Date(String(lead.created_at ?? "")).getTime();
-        return Number.isFinite(created) && created <= started + 15 * 60_000;
-      });
-      if (!owner || !leadSyncEligible(owner) || (await earlierLead(supabase, owner))) continue;
-      const ownerTags = tagsForLead(owner);
+      const owner = prior ?? creator;
+      if (!owner) continue;
+      const followUp = existing && isExistingClientLead(existing) ? existing : null;
+      const tags = followUp ? existingClientTags() : returnCallTags();
       if (
         await writeInteraction(
           supabase,
           form.id,
-          owner.id,
-          ownerTags,
-          "lead",
-          qualificationForTags(ownerTags),
-          owner,
+          (followUp ?? owner).id,
+          tags,
+          "return",
+          "not_a_lead",
+          null,
           form.startedAt,
           catalog,
+          { allowQualDowngrade: true },
         )
       ) {
         written += 1;
-        if (!owner.callrail_call_id) {
-          await supabase
-            .from("leads")
-            .update({ callrail_call_id: form.id })
-            .eq("id", owner.id)
-            .is("callrail_call_id", null);
-        }
       }
     } catch (err) {
       failed += 1;
@@ -802,18 +843,27 @@ async function syncUnlinkedFormLeads(
     if (written >= limit) break;
     if (!leadSyncEligible(lead)) continue;
     const phone = lead.phone_e164 || lead.phone || "";
-    if (!phone || sharedPhone(lead) || !lead.created_at) continue;
+    const email = (lead.email || "").trim().toLowerCase();
+    if ((!phone || sharedPhone(lead)) && !email) continue;
+    if (!lead.created_at) continue;
     checked += 1;
     try {
       const startDate = dayOffset(lead.created_at, -1);
       const endDate = dayOffset(lead.created_at, 2);
-      const forms = await listFormSubmissionsForPhone(phone, startDate, endDate);
+      const forms = phone && !sharedPhone(lead) ? await listFormSubmissionsForPhone(phone, startDate, endDate) : [];
       const created = new Date(lead.created_at).getTime();
-      // External forms can land a few minutes off Slack ingest; keep a wide window.
-      const match = forms.find((form) => {
+      // The CallRail form is often submitted hours before Slack creates the lead.
+      let match = forms.find((form) => {
         const at = new Date(form.startedAt).getTime();
-        return Number.isFinite(at) && Math.abs(at - created) <= 3 * 60 * 60_000;
+        return Number.isFinite(at) && Math.abs(at - created) <= FORM_ORIGINAL_WINDOW_MS;
       });
+      if (!match && email && email !== "n/a") {
+        const recent = await listRecentFormSubmissions(3);
+        match = recent.find((form) => {
+          const at = new Date(form.startedAt).getTime();
+          return form.email === email && Number.isFinite(at) && Math.abs(at - created) <= FORM_ORIGINAL_WINDOW_MS;
+        });
+      }
       if (!match || !callrailSyncEligibleDay(match.startedAt)) continue;
       const tags = tagsForLead(lead);
       if (
@@ -866,7 +916,17 @@ export async function syncCallrailTagsNightly(
   try {
     let catalog: Map<string, string>;
     try {
-      catalog = await ensureCallrailTags(MANAGED);
+      // Retired names stay in MANAGED so a write can strip them. They are not tags we ask CallRail to add.
+      catalog = await ensureCallrailTags(
+        MANAGED.filter(
+          (name) =>
+            name !== "T: Non-PI Legal Matter" &&
+            name !== "DEC: No Injury / Property Damage" &&
+            name !== "NQ: Spam / Robo Call" &&
+            name !== "NQ: Outside Service Area" &&
+            name !== "NQ: Non-PI Legal Matter",
+        ),
+      );
     } catch (err) {
       console.error("CallRail tag catalog ensure failed", err instanceof Error ? err.message : err);
       catalog = await callrailTagNameMap();
@@ -874,8 +934,16 @@ export async function syncCallrailTagsNightly(
     const leadLimit = options.force ? 50 : 30;
     const extraLimit = options.force ? 40 : 20;
     const lookbackDays = options.force ? 3 : 2;
-    const leads = await syncLeadCalls(supabase, leadLimit, catalog);
-    const returns = await syncReturnCalls(supabase, extraLimit, catalog, lookbackDays);
+    let recentCalls: TimedCall[] | null = null;
+    try {
+      recentCalls = await listRecentInboundCalls(lookbackDays);
+    } catch (err) {
+      console.error("CallRail return-call list failed", err instanceof Error ? err.message : err);
+    }
+    const leads = await syncLeadCalls(supabase, leadLimit, catalog, recentCalls ?? []);
+    const returns = recentCalls
+      ? await syncReturnCalls(supabase, extraLimit, catalog, recentCalls)
+      : { checked: 0, written: 0, failed: 1 };
     const recentForms = await syncFormSubmissions(supabase, extraLimit, catalog, lookbackDays);
     const unlinked = await syncUnlinkedFormLeads(supabase, options.force ? 20 : 10, catalog);
     const forms = {

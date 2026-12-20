@@ -182,6 +182,7 @@ type MergeLead = {
   slack_channel_id: string | null;
   slack_message_ts: string | null;
   slack_thread_ts: string | null;
+  callrail_call_id: string | null;
   created_at: string;
 };
 
@@ -223,7 +224,7 @@ async function mergeDuplicatePhones(supabase: SupabaseClient): Promise<number> {
 
   const { data, error: rowsError } = await supabase
     .from("leads")
-    .select("id, phone_e164, signed_case, case_id, lead_status, agreement_signing_url, case_type, case_detail, lead_name, email, summary, quo_link, slack_permalink, slack_channel_id, slack_message_ts, slack_thread_ts, created_at")
+    .select("id, phone_e164, signed_case, case_id, lead_status, agreement_signing_url, case_type, case_detail, lead_name, email, summary, quo_link, slack_permalink, slack_channel_id, slack_message_ts, slack_thread_ts, callrail_call_id, created_at")
     .eq("test", false)
     .in("phone_e164", phones);
   if (rowsError) throw new Error(rowsError.message);
@@ -262,6 +263,10 @@ async function foldLead(supabase: SupabaseClient, phone: string, keeper: MergeLe
   if (!blank(keeper.email) && blank(duplicate.email)) patch.email = blank(duplicate.email);
   if (!blank(keeper.summary) && blank(duplicate.summary)) patch.summary = blank(duplicate.summary);
   if (!blank(keeper.quo_link) && blank(duplicate.quo_link)) patch.quo_link = blank(duplicate.quo_link);
+  const earlierCall = keeper.created_at <= duplicate.created_at ? keeper.callrail_call_id : duplicate.callrail_call_id;
+  const laterCall = keeper.created_at <= duplicate.created_at ? duplicate.callrail_call_id : keeper.callrail_call_id;
+  const keptCall = blank(earlierCall) || blank(laterCall);
+  if (keptCall && keptCall !== blank(keeper.callrail_call_id)) patch.callrail_call_id = keptCall;
   if (!blank(keeper.slack_permalink) && blank(duplicate.slack_permalink)) patch.slack_permalink = blank(duplicate.slack_permalink);
   if (!blank(keeper.slack_thread_ts) && blank(duplicate.slack_thread_ts)) patch.slack_thread_ts = blank(duplicate.slack_thread_ts);
   if (!keeper.slack_message_ts && duplicate.slack_channel_id && duplicate.slack_message_ts) {

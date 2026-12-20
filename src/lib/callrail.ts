@@ -497,32 +497,63 @@ export async function listRecentInboundCalls(days: number): Promise<CallrailInbo
   return calls;
 }
 
-/** Form submissions from the last few days, used to tag forms in the evening. */
-export async function listRecentFormSubmissions(days: number): Promise<CallrailFormSubmission[]> {
-  if (!callrailConfigured()) return [];
+/** Form list date filters CallRail documents: date_range values, not calls-only start_date. */
+function formDateRangesForStart(startDate: string): string[] {
+  // recent is the previous 7 days including today. Stay one day inside that window.
+  if (startDate >= isoDate(-6)) return ["recent"];
+  const today = isoDate(0);
+  if (startDate >= `${today.slice(0, 4)}-01-01`) return ["this_year"];
+  // A lead from late last year is outside this_year. last_year does not include today.
+  return ["this_year", "last_year"];
+}
+
+async function listFormSubmissions(dateRange: string, startDate?: string): Promise<CallrailFormSubmission[]> {
   const forms: CallrailFormSubmission[] = [];
-  const start = isoDate(-Math.max(1, days));
-  const end = isoDate(1);
-  for (let page = 1; page <= 8; page += 1) {
+  for (let page = 1; page <= 12; page += 1) {
     // Do not pass fields=. CallRail can return only the requested names and drop
     // the submission id, and then every form is skipped. The default payload
     // already has id, phone, email, submitted_at, and form_data.
     const params = new URLSearchParams({
-      start_date: start,
-      end_date: end,
+      date_range: dateRange,
+      sort: "submitted_at",
+      order: "desc",
+      time_zone: "America/Chicago",
       per_page: "250",
       page: String(page),
     });
     const payload = await callrail(`/form_submissions.json?${params.toString()}`);
     const list = Array.isArray(payload.form_submissions) ? payload.form_submissions : [];
+    let oldest = "";
     for (const row of list) {
+      const submitted = String((row as { submitted_at?: string } | null)?.submitted_at ?? "").slice(0, 10);
+      if (submitted && (!oldest || submitted < oldest)) oldest = submitted;
       const form = formSubmissionFromRow(row);
       if (form) forms.push(form);
     }
     const total = Number(payload.total_pages ?? page);
-    if (page >= total || list.length === 0) break;
+    // Newest first, so a page that has already passed the start date means later pages are older.
+    if (page >= total || list.length === 0 || (startDate && oldest && oldest < startDate)) break;
   }
   return forms;
+}
+
+async function listFormsSince(startDate: string): Promise<CallrailFormSubmission[]> {
+  const forms: CallrailFormSubmission[] = [];
+  const seen = new Set<string>();
+  for (const dateRange of formDateRangesForStart(startDate)) {
+    for (const form of await listFormSubmissions(dateRange, startDate)) {
+      if (seen.has(form.id) || form.startedAt.slice(0, 10) < startDate) continue;
+      seen.add(form.id);
+      forms.push(form);
+    }
+  }
+  return forms;
+}
+
+/** Form submissions from the last few days, used to tag forms in the evening. */
+export async function listRecentFormSubmissions(days: number): Promise<CallrailFormSubmission[]> {
+  if (!callrailConfigured()) return [];
+  return listFormsSince(isoDate(-Math.max(1, days)));
 }
 
 function tagNames(value: unknown): string[] {
@@ -553,9 +584,14 @@ export async function pushCallrailTags(
     console.warn("CallRail is missing tags; those were not written", id, missing.join(", "));
   }
   const path = callrailInteractionPath(id);
-  // Tags are omitted from a form submission unless requested. Without them, a
-  // write would replace tags already on the form.
-  const payload = await callrail(callrailInteractionKind(id) === "form" ? `${path}?fields=tags` : path);
+  // tags are omitted from a form submission unless requested. Without them, a
+  // write would replace tags already on the form. fields adds the extra field.
+  const payload = await callrail(
+    callrailInteractionKind(id) === "form" ? `${path}?fields=tags,lead_status` : path,
+  );
+  if (callrailInteractionKind(id) === "form" && !("tags" in payload)) {
+    throw new Error("CallRail did not return the form tags.");
+  }
   const current = tagNames(payload.tags);
   const currentManaged = managedTagsOnCall(current, managed);
   const lastResolved = lastWritten == null ? null : resolveExistingCallrailTags(lastWritten, names);
@@ -608,7 +644,13 @@ export async function setCallrailQualification(
   const id = canonicalCallrailId(interactionId);
   if (!id || !callrailInteractionKind(id)) return "unchanged";
   const path = callrailInteractionPath(id);
-  const payload = await callrail(`${path}?fields=lead_status`);
+  const payload = await callrail(
+    callrailInteractionKind(id) === "form" ? `${path}?fields=tags,lead_status` : `${path}?fields=lead_status`,
+  );
+  // lead_status is omitted from a form unless requested. A missing field is not an unscored form.
+  if (callrailInteractionKind(id) === "form" && !("lead_status" in payload)) {
+    throw new Error("CallRail did not return the form lead status.");
+  }
   const current = String(payload.lead_status ?? "");
   if (qualificationMatches(current, status)) return "unchanged";
   // Thumbs are once per person. Later QUALIFIED NO tags must not flip a prior thumbs up — unless
@@ -679,26 +721,10 @@ export async function listFormSubmissionsForPhone(phone: string, startDate: stri
   if (!callrailConfigured()) return [];
   const digits = phone.replace(/\D/g, "").slice(-10);
   if (digits.length < 10) return [];
-  const forms: CallrailFormSubmission[] = [];
-  for (let page = 1; page <= 4; page += 1) {
-    // Do not pass default fields in `fields` — CallRail may drop id when those are requested.
-    const params = new URLSearchParams({
-      search: digits,
-      start_date: startDate,
-      end_date: endDate,
-      per_page: "100",
-      page: String(page),
-    });
-    const payload = await callrail(`/form_submissions.json?${params.toString()}`);
-    const list = Array.isArray(payload.form_submissions) ? payload.form_submissions : [];
-    for (const row of list) {
-      const form = formSubmissionFromRow(row);
-      if (!form?.phone) continue;
-      if (form.phone.replace(/\D/g, "").slice(-10) !== digits) continue;
-      forms.push(form);
-    }
-    const total = Number(payload.total_pages ?? page);
-    if (page >= total || list.length === 0) break;
-  }
-  return forms;
+  // Form submissions document date_range, not search or start_date. Match the phone here.
+  const listed = await listFormsSince(startDate);
+  return listed.filter((form) => {
+    if (!form.phone || form.phone.replace(/\D/g, "").slice(-10) !== digits) return false;
+    return form.startedAt.slice(0, 10) <= endDate;
+  });
 }

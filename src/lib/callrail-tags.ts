@@ -446,6 +446,23 @@ function originalCallInEpisode(
   return siblings[0] ?? null;
 }
 
+/** A later open lead owns this call when the call falls in that lead's intake window. */
+function callBelongsToOpenLead(leads: readonly TagLead[], call: TimedCall, started: number): boolean {
+  return leads.some((lead) => {
+    if (isExistingClientLead(lead)) return false;
+    if (canonicalCallrailId(lead.callrail_call_id) === call.id) return true;
+    const created = new Date(String(lead.created_at ?? "")).getTime();
+    if (!Number.isFinite(created)) return false;
+    return started >= created - ORIGINAL_CALL_LOOKBACK_MS && started - created <= RETURN_CALL_WINDOW_MS;
+  });
+}
+
+function isOriginalCallOf(lead: TagLead, call: TimedCall, calls: readonly TimedCall[], phoneE164: string): boolean {
+  const original = originalCallInEpisode(calls, phoneE164, lead.created_at);
+  if (original?.id === call.id) return true;
+  return canonicalCallrailId(lead.callrail_call_id) === call.id;
+}
+
 function callStartedAfterLead(call: TimedCall | undefined, leadCreatedAt: string | null | undefined): boolean {
   if (!call || !leadCreatedAt) return false;
   const started = new Date(call.startedAt).getTime();
@@ -600,6 +617,36 @@ async function syncReturnCalls(
     const existing = [...leads].reverse().find((lead) => isExistingClientLead(lead)) ?? null;
     checked += 1;
     try {
+      // A signed or promoted client can call months later. That callback still gets
+      // NL: Existing Client. The 21-day return window and the old lead date do not apply.
+      // The client's original intake call keeps the lead tags. A newer open lead keeps its own call.
+      if (
+        existing &&
+        !isOriginalCallOf(existing, call, calls, phoneE164) &&
+        !callBelongsToOpenLead(leads, call, started)
+      ) {
+        const existingAt = new Date(String(existing.created_at ?? "")).getTime();
+        const afterExisting = !Number.isFinite(existingAt) || started >= existingAt - ORIGINAL_CALL_LOOKBACK_MS;
+        if (afterExisting) {
+          if (
+            await writeInteraction(
+              supabase,
+              call.id,
+              existing.id,
+              existingClientTags(),
+              "return",
+              "not_a_lead",
+              null,
+              call.startedAt,
+              catalog,
+              { allowQualDowngrade: true },
+            )
+          ) {
+            written += 1;
+          }
+          continue;
+        }
+      }
       // Signed/promoted/existing-client callbacks: no new IM row, but the CallRail call still needs
       // NL: Existing Client. Eligible by the call day, not the old lead's lead_date.
       if (returning && existing) {

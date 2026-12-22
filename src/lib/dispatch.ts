@@ -176,7 +176,13 @@ export async function dispatchDue(supabase: SupabaseClient) {
 
     if (job.queue === "call") {
       const postThisLead = slackTestMatch(lead, slack.testPhone);
-      const since = job.notified_at || job.due_at;
+      // A reschedule into the future is a new reminder. Only a call after that new
+      // due (or after Slack opened that due) can clear it — not an earlier call
+      // from the previous open window.
+      const notifiedMs = job.notified_at ? new Date(job.notified_at).getTime() : NaN;
+      const dueMs = new Date(job.due_at).getTime();
+      const openedForThisDue = Number.isFinite(notifiedMs) && notifiedMs >= dueMs;
+      const since = openedForThisDue && job.notified_at ? job.notified_at : job.due_at;
       const loggedAt = await callLoggedAfter(supabase, lead, since);
       if (loggedAt) {
         await supabase
@@ -192,10 +198,8 @@ export async function dispatchDue(supabase: SupabaseClient) {
         await pullForwardStaleCallJobs(supabase, job.lead_id).catch(() => false);
         continue;
       }
-      // A later due time is a new reminder. Only skip when Slack already went out
-      // for this due (notified at or after it). Rescheduling into the future keeps
-      // the old notified_at and still posts when the new time arrives.
-      if (job.notified_at && new Date(job.notified_at).getTime() >= new Date(job.due_at).getTime()) continue;
+      // Slack already went out for this due. Wait for a call before tagging again.
+      if (openedForThisDue) continue;
       if (!postThisLead) continue;
       const sequence =
         leadSequenceId({

@@ -10,6 +10,7 @@ import {
   listFormSubmissionsForPhone,
   listRecentFormSubmissions,
   listRecentInboundCalls,
+  clearCallrailQualification,
   pushCallrailTags,
   resolveExistingCallrailTags,
   setCallrailQualification,
@@ -328,6 +329,7 @@ async function writeInteraction(
   const names = catalog ?? (await ensureCallrailTags(MANAGED));
   const desired = resolveExistingCallrailTags(tags, names);
   const prior = await loadSync(supabase, id);
+  // A person changing tags in CallRail stays the source of truth.
   if (prior?.kind === "user") return false;
   const lastQual =
     prior?.qualification === "good_lead" || prior?.qualification === "not_a_lead" ? prior.qualification : null;
@@ -362,8 +364,15 @@ async function writeInteraction(
     if (fanout && fanoutQual) {
       await applyQualificationToLeadInteractions(supabase, fanout, leadId, fanoutQual, names);
     }
+  } else if (lastQual) {
+    const cleared = await clearCallrailQualification(id, lastQual);
+    if (cleared === "user_locked") {
+      await remember(supabase, id, leadId, desired, "user", null);
+      return false;
+    }
+    nextQual = cleared === "written" || cleared === "unchanged" ? null : lastQual;
   } else {
-    nextQual = lastQual;
+    nextQual = null;
   }
 
   await remember(supabase, id, leadId, desired, kind, nextQual);
@@ -405,17 +414,10 @@ function phoneKey(phone: string): string {
   return tail.length >= 10 ? `+1${tail}` : phone;
 }
 
-function callEndMs(call: TimedCall): number {
-  const start = new Date(call.startedAt).getTime();
-  const duration = Number(call.durationSeconds);
-  if (!Number.isFinite(start)) return NaN;
-  return start + (Number.isFinite(duration) && duration > 0 ? duration * 1000 : 0);
-}
-
 /**
- * The intake call for this lead. Slack and Quo usually create the lead when that call ends,
- * so the original is the call whose end is closest to lead creation — not a later callback,
- * and not merely whichever call id happened to be stored.
+ * The intake call for this lead is the first call in the episode. A burst of short
+ * redials can all end before the lead row exists, so the last hangup is a return,
+ * not the original. A later callback stays outside the short window after creation.
  */
 function originalCallInEpisode(
   calls: readonly TimedCall[],
@@ -435,7 +437,12 @@ function originalCallInEpisode(
       if (at > created + ORIGINAL_CALL_AFTER_MS) return false;
       return true;
     })
-    .sort((a, b) => Math.abs(callEndMs(a) - created) - Math.abs(callEndMs(b) - created));
+    .sort((a, b) => {
+      const left = new Date(a.startedAt).getTime();
+      const right = new Date(b.startedAt).getTime();
+      if (left !== right) return left - right;
+      return a.id.localeCompare(b.id);
+    });
   return siblings[0] ?? null;
 }
 
@@ -580,8 +587,8 @@ async function syncReturnCalls(
     const firstAt = new Date(String(first.created_at ?? "")).getTime();
     const firstCall = canonicalCallrailId(first.callrail_call_id);
     const timedOriginal = originalCallInEpisode(calls, phoneE164, first.created_at);
-    // The intake call is the one that ended when the lead was created. A stored id can
-    // point at a later callback, and a long first call can start well before the lead row.
+    // The intake call is the first call in the episode. A stored id can point at a later
+    // callback, and a long first call can start well before the lead row.
     const originalId =
       timedOriginal?.id ?? (firstCall && callrailInteractionKind(firstCall) === "call" ? firstCall : null);
     const inEpisode =

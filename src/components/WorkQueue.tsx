@@ -5,7 +5,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { IdentityMark } from "@/components/IdentityMark";
 import { CLOSE_SUGGESTION_LABEL } from "@/lib/funnel";
-import { heardClientName } from "@/lib/identity";
+import { handlerChoices, heardClientName } from "@/lib/identity";
 import { DATA_ERROR_CLASS, DATA_ERROR_TAG, EXCLUDED_CALLER_CLASSES, NON_LEAD_TAG } from "@/lib/caller-class";
 import { SIZE_TAGS, declineOptions, selectedDecline, selectedOne } from "@/lib/tags";
 import type { LeadEntry } from "@/lib/lead-entry";
@@ -2663,7 +2663,8 @@ function HandlerSelect({
     setCurrent(value?.trim() || "");
   }, [leadId, value]);
   const selected = current.trim();
-  const names = selected && !staff.includes(selected) ? [selected, ...staff] : staff;
+  const choices = handlerChoices(staff);
+  const names = selected && !choices.includes(selected) ? [selected, ...choices] : choices;
   return (
     <label className="inline-flex items-center gap-1" data-gap-field={role} title={locked ? lockTitle : undefined}>
       <span className={role === "screen" ? "text-emerald-700" : "text-sky-700"}>{role === "screen" ? "Screening" : "Intake"}</span>

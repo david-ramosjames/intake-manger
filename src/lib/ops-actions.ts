@@ -19,7 +19,7 @@ import {
 } from "./tags";
 import { dispatchDue } from "./dispatch";
 import { callOutcomeLabel, isCallOutcome } from "./calls";
-import { loadStaff, matchStaff } from "./identity";
+import { loadStaff, matchHandlerName, matchStaff } from "./identity";
 import { firmUserId } from "./staff";
 import { canonicalTextSequence, textSequenceLabel } from "./queue";
 import { consultedChoice, contractSent } from "./desired";
@@ -62,7 +62,7 @@ export async function setLeadHandler(leadId: string, role: "screen" | "intake", 
   if (!leadId) throw new Error("Missing the lead.");
   if (role !== "screen" && role !== "intake") throw new Error("Choose screening or intake.");
   const staff = await loadStaff(supabase);
-  const matched = name ? matchStaff(name, staff) : null;
+  const matched = name ? matchHandlerName(name, staff) : null;
   if (name && !matched) throw new Error("Choose someone on staff.");
   if (role === "intake") {
     const { data: current, error: loadError } = await supabase
@@ -71,17 +71,17 @@ export async function setLeadHandler(leadId: string, role: "screen" | "intake", 
       .eq("id", leadId)
       .maybeSingle();
     if (loadError || !current) throw new Error(loadError?.message ?? "Lead not found");
-    const pairError = consultationIntakeError(consultedChoice(current), matched?.name ?? null);
+    const pairError = consultationIntakeError(consultedChoice(current), matched);
     if (pairError) throw new Error(pairError);
   }
   const column = role === "screen" ? "screen_by" : "intake_by";
-  const { error } = await supabase.from("leads").update({ [column]: matched?.name ?? null }).eq("id", leadId);
+  const { error } = await supabase.from("leads").update({ [column]: matched }).eq("id", leadId);
   if (error) throw new Error(error.message);
   await supabase.from("lead_events").insert({
     lead_id: leadId,
     event_type: role === "screen" ? "screen_by" : "intake_by",
     actor: email,
-    payload: { name: matched?.name ?? null },
+    payload: { name: matched },
   });
   revalidatePath("/work");
   revalidatePath("/");
@@ -454,9 +454,11 @@ export async function setNextAction(formData: FormData) {
         assigned_name: string;
         mention: string | null;
         detail: string;
+        notified_at: null;
         sequence?: string;
         body?: string;
-      } = { due_at: due, assigned_name: assigned, mention, detail };
+      } = { due_at: due, assigned_name: assigned, mention, detail, notified_at: null };
+      // Moving the due resets the open window so an earlier call cannot burn the new reminder.
       if (openJob.sequence !== jobSequence) {
         await supabase
           .from("lead_jobs")
@@ -672,9 +674,9 @@ export async function saveLeadDetails(formData: FormData) {
     if (!nextIntake) {
       intakeWrite = null;
     } else {
-      const matchedIntake = matchStaff(nextIntake, await loadStaff(supabase));
+      const matchedIntake = matchHandlerName(nextIntake, await loadStaff(supabase));
       if (!matchedIntake) throw new Error("Choose someone on staff.");
-      intakeWrite = matchedIntake.name;
+      intakeWrite = matchedIntake;
     }
     patch.intake_by = intakeWrite;
   }
@@ -1297,6 +1299,7 @@ export async function saveCallbackPlan(formData: FormData) {
       assigned_name: assigned,
       mention: person?.slackUserId || null,
       detail: assigned ? `Tag ${assigned}.` : consulted ? "Choose who handled this." : "Outbound from #lead-calls topic.",
+      notified_at: null,
     })
     .eq("id", jobId);
   if (updateError) throw new Error(updateError.message);
@@ -2860,6 +2863,7 @@ export async function recordCallOutcome(formData: FormData) {
         outcome_note: note,
         assigned_email: email,
         detail: `Callback ${label.toLowerCase()} set by ${email}.`,
+        notified_at: null,
       })
       .eq("id", jobId);
     if (moveError) throw new Error(moveError.message);

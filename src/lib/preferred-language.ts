@@ -108,6 +108,25 @@ function decodeTrackedUrl(href: string): string {
   }
 }
 
+/**
+ * Firm pages carry the language in the path. English pages are not under /en/.
+ * Spanish pages live under /es/, and staff bios use a trailing -es slug.
+ */
+function languageFromFirmSite(href: string): PreferredLanguage | null {
+  let parsed: URL;
+  try {
+    parsed = new URL(/^https?:\/\//i.test(href) ? href : `https://${href}`);
+  } catch {
+    return null;
+  }
+  if (!/(?:^|\.)ramosjames\.com$/i.test(parsed.hostname)) return null;
+  const path = parsed.pathname || "/";
+  if (/^\/(?:wp-admin|wp-content|wp-includes|wp-json)(?:\/|$)/i.test(path)) return null;
+  if (/\.(?:css|gif|jpe?g|js|pdf|png|svg|webp|xml)$/i.test(path)) return null;
+  if (/^\/es(?:\/|$)/i.test(path) || /(?:^|\/)[^/]+-es$/i.test(path.replace(/\/+$/, ""))) return "es";
+  return "en";
+}
+
 function languageFromDecodedUrl(href: string): PreferredLanguage | null {
   const trimmed = href.trim();
   if (!trimmed) return null;
@@ -118,7 +137,7 @@ function languageFromDecodedUrl(href: string): PreferredLanguage | null {
   }
   if (/\/es(?:\/|$|\?|#)/i.test(trimmed)) return "es";
   if (/\/en(?:\/|$|\?|#)/i.test(trimmed)) return "en";
-  return null;
+  return languageFromFirmSite(trimmed);
 }
 
 function languageFromOneUrl(href: string): PreferredLanguage | null {
@@ -139,6 +158,29 @@ export function languageFromLandingUrl(url: string | null | undefined): Preferre
     if (language) return language;
   }
   return languageFromOneUrl(href.replace(/&amp;/gi, "&"));
+}
+
+/**
+ * CallRail landing page. Spanish shows up as ES, /es/, or Spanish wording in the URL.
+ * A landing URL with none of those markers is English. CallRail app links are ignored.
+ */
+export function languageFromCallrailLandingUrl(url: string | null | undefined): PreferredLanguage | null {
+  const href = String(url || "").trim();
+  if (!href) return null;
+  const explicit = languageFromLandingUrl(href);
+  if (explicit) return explicit;
+  const decoded = decodeTrackedUrl(href);
+  if (/(?:spanish|espa[nñ]ol)/i.test(decoded)) return "es";
+  const candidate = decoded.match(/https?:\/\/[^\s<>"']+/i)?.[0] ?? decoded;
+  try {
+    const parsed = new URL(/^https?:\/\//i.test(candidate) ? candidate : `https://${candidate}`);
+    if (!parsed.hostname.includes(".")) return null;
+    if (/(?:^|\.)callrail\.com$/i.test(parsed.hostname)) return null;
+    if (/(?:^|[\/_\-])es(?:[\/_\-.]|$)/i.test(parsed.pathname)) return "es";
+    return "en";
+  } catch {
+    return null;
+  }
 }
 
 function languageFromParamBag(params: unknown): PreferredLanguage | null {
@@ -162,7 +204,7 @@ type CallrailTouch = {
 function languageFromTouch(touch: CallrailTouch | null | undefined): PreferredLanguage | null {
   if (!touch) return null;
   return (
-    languageFromLandingUrl(touch.landing) ||
+    languageFromCallrailLandingUrl(touch.landing) ||
     languageFromParamBag(touch.landing_page_url_params) ||
     languageFromParamBag(touch.url_utm_params) ||
     languageFromCampaignLabel(touch.campaign)
@@ -171,7 +213,7 @@ function languageFromTouch(touch: CallrailTouch | null | undefined): PreferredLa
 
 /**
  * Website Pool calls (Bing, ChatGPT, and other session trackers) do not put EN/ES
- * on the tracker name. Language is on the landing page, its query params, or the campaign.
+ * on the tracker name. A landing URL with no Spanish marker is English.
  */
 export function languageFromCallrailCall(input: {
   trackingName?: string | null;
@@ -190,7 +232,7 @@ export function languageFromCallrailCall(input: {
     const language = touch && typeof touch === "object" ? languageFromTouch(touch as CallrailTouch) : null;
     if (language) return language;
   }
-  const fromLanding = languageFromLandingUrl(input.landingPageUrl) || languageFromLandingUrl(input.lastRequestedUrl);
+  const fromLanding = languageFromCallrailLandingUrl(input.landingPageUrl) || languageFromCallrailLandingUrl(input.lastRequestedUrl);
   if (fromLanding) return fromLanding;
   const fromCampaign = languageFromCampaignLabel(input.utmCampaign) || languageFromCampaignLabel(input.campaign);
   if (fromCampaign) return fromCampaign;
@@ -209,7 +251,7 @@ export function languageFromPageViews(views: unknown): PreferredLanguage | null 
     if (!view || typeof view !== "object") continue;
     const row = view as { page_url?: unknown; referrer_url?: unknown };
     const language =
-      languageFromLandingUrl(typeof row.page_url === "string" ? row.page_url : null) ||
+      languageFromCallrailLandingUrl(typeof row.page_url === "string" ? row.page_url : null) ||
       languageFromLandingUrl(typeof row.referrer_url === "string" ? row.referrer_url : null);
     if (language) return language;
   }
@@ -243,7 +285,7 @@ export function languageFromQuoCall(input: {
  * 1) Quo call ≥60s
  * 2) Form / webchat / website form language
  * 3) CallRail Call Ad tracker EN/ES
- * 4) Landing page lang= / campaign ES|EN (Bing, ChatGPT, other Website Pool ads)
+ * 4) CallRail landing page: Spanish marker in the URL, otherwise English when there is no speech
  */
 export function inferPreferredLanguage(input: {
   text?: string | null;

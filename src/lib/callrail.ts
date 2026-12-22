@@ -556,6 +556,16 @@ export async function listRecentFormSubmissions(days: number): Promise<CallrailF
   return listFormsSince(isoDate(-Math.max(1, days)));
 }
 
+/** Current tags on a call or form. Tags are omitted unless the request asks for them. */
+export async function readCallrailTags(interactionId: string): Promise<string[]> {
+  const id = canonicalCallrailId(interactionId);
+  if (!id || !callrailInteractionKind(id)) return [];
+  const path = callrailInteractionPath(id);
+  const payload = await callrail(`${path}?fields=tags,lead_status`);
+  if (!("tags" in payload)) throw new Error("CallRail did not return the tags.");
+  return tagNames(payload.tags);
+}
+
 function tagNames(value: unknown): string[] {
   if (!Array.isArray(value)) return [];
   return value
@@ -584,13 +594,11 @@ export async function pushCallrailTags(
     console.warn("CallRail is missing tags; those were not written", id, missing.join(", "));
   }
   const path = callrailInteractionPath(id);
-  // tags are omitted from a form submission unless requested. Without them, a
-  // write would replace tags already on the form. fields adds the extra field.
-  const payload = await callrail(
-    callrailInteractionKind(id) === "form" ? `${path}?fields=tags,lead_status` : path,
-  );
-  if (callrailInteractionKind(id) === "form" && !("tags" in payload)) {
-    throw new Error("CallRail did not return the form tags.");
+  // CallRail omits tags unless they are requested. A call read without tags
+  // looks untagged, so the next sync treats Intake Manager's own tags as a user edit.
+  const payload = await callrail(`${path}?fields=tags,lead_status`);
+  if (!("tags" in payload)) {
+    throw new Error("CallRail did not return the tags.");
   }
   const current = tagNames(payload.tags);
   const currentManaged = managedTagsOnCall(current, managed);
@@ -684,6 +692,30 @@ export async function setCallrailQualification(
     }
     throw err;
   }
+  return "written";
+}
+
+/** Clear thumbs Intake Manager set earlier. A person changing the score in CallRail stays put. */
+export async function clearCallrailQualification(
+  interactionId: string,
+  lastWritten: CallrailQualification | null,
+): Promise<SetCallrailQualificationResult> {
+  const id = canonicalCallrailId(interactionId);
+  if (!id || !callrailInteractionKind(id)) return "unchanged";
+  const path = callrailInteractionPath(id);
+  const payload = await callrail(
+    callrailInteractionKind(id) === "form" ? `${path}?fields=tags,lead_status` : `${path}?fields=lead_status`,
+  );
+  if (callrailInteractionKind(id) === "form" && !("lead_status" in payload)) {
+    throw new Error("CallRail did not return the form lead status.");
+  }
+  const current = String(payload.lead_status ?? "");
+  if (!qualificationSet(current) || current === "previously_marked_good_lead") return "unchanged";
+  if (lastWritten == null || !qualificationMatches(current, lastWritten)) return "user_locked";
+  await callrail(path, {
+    method: "PUT",
+    body: JSON.stringify({ lead_status: null }),
+  });
   return "written";
 }
 

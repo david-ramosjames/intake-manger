@@ -52,6 +52,23 @@ export function matchStaff(name: string | null | undefined, staff: StaffPerson[]
   return staff.find((person) => staffAliases(person).some((alias) => norm(alias) === key)) ?? null;
 }
 
+export const SONA_HANDLER = "Sona";
+
+export function isSonaHandler(name: string | null | undefined): boolean {
+  return norm(name ?? "") === "sona";
+}
+
+/** Screening and intake can name Sona. Call tags and Slack owners stay people only. */
+export function handlerChoices(staffNames: readonly string[]): string[] {
+  if (staffNames.some((name) => isSonaHandler(name))) return [...staffNames];
+  return [...staffNames, SONA_HANDLER].sort((a, b) => a.localeCompare(b));
+}
+
+export function matchHandlerName(name: string | null | undefined, staff: StaffPerson[]): string | null {
+  if (isSonaHandler(name)) return SONA_HANDLER;
+  return matchStaff(name, staff)?.name ?? null;
+}
+
 /** The name from the call, without the explanation stored beside older leads. */
 export function heardClientName(evidence: string | null | undefined): string | null {
   const text = String(evidence || "").trim();

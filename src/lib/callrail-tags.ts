@@ -988,6 +988,12 @@ export async function syncCallrailTagsNightly(
     const leadLimit = options.force ? 50 : 30;
     const extraLimit = options.force ? 40 : 20;
     const lookbackDays = options.force ? 3 : 2;
+    // Form submissions are not stored on the lead the way calls are. Look back to the
+    // sync start so a form older than the call window can still be tagged.
+    const formLookbackDays = Math.max(
+      lookbackDays,
+      Math.ceil((Date.now() - Date.parse(CALLRAIL_SYNC_START_ISO)) / 86_400_000) + 1,
+    );
     let recentCalls: TimedCall[] | null = null;
     try {
       recentCalls = await listRecentInboundCalls(lookbackDays);
@@ -998,7 +1004,7 @@ export async function syncCallrailTagsNightly(
     const returns = recentCalls
       ? await syncReturnCalls(supabase, extraLimit, catalog, recentCalls)
       : { checked: 0, written: 0, failed: 1 };
-    const recentForms = await syncFormSubmissions(supabase, extraLimit, catalog, lookbackDays);
+    const recentForms = await syncFormSubmissions(supabase, extraLimit, catalog, formLookbackDays);
     const unlinked = await syncUnlinkedFormLeads(supabase, options.force ? 20 : 10, catalog);
     const forms = {
       checked: recentForms.checked + unlinked.checked,

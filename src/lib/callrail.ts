@@ -116,11 +116,12 @@ export function callrailTagsUserLocked(
   return fingerprintCallrailTags(currentManaged) !== fingerprintCallrailTags(lastWritten);
 }
 
-/** CallRail accepts CAL/FOR plus lowercase hex. The same id in uppercase 404s. */
+/** CallRail accepts CAL/FRM/FOR plus lowercase hex. The same id in uppercase 404s. */
 export function canonicalCallrailId(callId: string | null | undefined): string | null {
   const id = callId?.trim() ?? "";
   if (!id) return null;
-  const match = id.match(/^(CAL|FOR)([0-9a-f]+)$/i);
+  // Live form submissions use FRM. Older CallRail examples used FOR.
+  const match = id.match(/^(CAL|FRM|FOR)([0-9a-f]+)$/i);
   if (!match) return id;
   return `${match[1].toUpperCase()}${match[2].toLowerCase()}`;
 }
@@ -129,8 +130,8 @@ export function callrailInteractionKind(id: string | null | undefined): "call" |
   const value = canonicalCallrailId(id);
   if (!value) return null;
   if (value.startsWith("CAL")) return "call";
-  if (value.startsWith("FOR")) return "form";
-  // Some form-submission payloads use a bare numeric id instead of the FOR prefix.
+  if (value.startsWith("FRM") || value.startsWith("FOR")) return "form";
+  // Some form-submission payloads use a bare numeric id instead of the FRM prefix.
   if (/^\d+$/.test(value)) return "form";
   return null;
 }
@@ -149,7 +150,7 @@ export function callrailCallId(text: string | null | undefined): string | null {
 }
 
 export function callrailFormId(text: string | null | undefined): string | null {
-  return canonicalCallrailId(text?.match(/event_id=(FOR[0-9a-f]+)/i)?.[1]);
+  return canonicalCallrailId(text?.match(/event_id=((?:FRM|FOR)[0-9a-f]+)/i)?.[1]);
 }
 
 export type CallrailCallMeta = {
@@ -200,7 +201,7 @@ function callMeta(row: {
 /** One CallRail call — landing page and tracker name for language / source. */
 export async function fetchCallrailCall(callId: string): Promise<CallrailCallMeta | null> {
   const id = canonicalCallrailId(callId);
-  if (!id || !callrailConfigured()) return null;
+  if (!id || callrailInteractionKind(id) !== "call" || !callrailConfigured()) return null;
   try {
     // landing_page_url and milestones are omitted unless requested. Website Pool
     // (Bing, ChatGPT, and other session calls) keeps lang= on those fields.
@@ -226,7 +227,7 @@ async function pageViewsForId(id: string): Promise<CallrailPageView[] | null> {
 
 export async function fetchCallrailPageViews(callId: string): Promise<CallrailPageView[]> {
   const id = canonicalCallrailId(callId);
-  if (!id || !callrailConfigured()) return [];
+  if (!id || callrailInteractionKind(id) !== "call" || !callrailConfigured()) return [];
   try {
     return (await pageViewsForId(id)) ?? [];
   } catch {

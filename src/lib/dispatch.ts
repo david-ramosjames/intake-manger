@@ -8,7 +8,7 @@ import { channelOutboundMention, LEAD_CHANNEL_ID, mentionForName, postToSlack, s
 import { isPlaceholderOwner, slackMentionFor } from "./talked-with";
 import { sendQuoText } from "./quo";
 import { phoneTail } from "./phone";
-import { withinWorkHours } from "./time";
+import { callDayOpen, chicagoDay, withinWorkHours } from "./time";
 import { isPracticeTestPhone } from "./test-phone";
 import { touchReachedClient } from "./next-step";
 
@@ -212,10 +212,15 @@ export async function dispatchDue(supabase: SupabaseClient) {
         }) ?? (talked.has(lead.id) ? "more_info" : "first_talk");
       const nowDate = new Date();
       // Sat/Sun open toggles on /sequences control weekend Slack call reminders.
-      // A closed weekend day (null hours) pauses that sequence's call tags.
+      // A closed weekend day pauses automatic tags. A call staff placed on that
+      // closed day still posts when its saved time arrives.
+      const sequenceHours = sequence ? hoursBySequence[sequence] : null;
+      const staffClosedDay = Boolean(sequenceHours && !callDayOpen(chicagoDay(job.due_at), sequenceHours));
       if (
         sequence &&
-        !withinWorkHours(nowDate, hoursBySequence[sequence]) &&
+        sequenceHours &&
+        !staffClosedDay &&
+        !withinWorkHours(nowDate, sequenceHours) &&
         !isPracticeTestPhone(lead.phone_e164 || lead.phone)
       ) {
         continue;

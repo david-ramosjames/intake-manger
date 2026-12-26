@@ -24,8 +24,8 @@ import { firmUserId } from "./staff";
 import { canonicalTextSequence, textSequenceLabel } from "./queue";
 import { consultedChoice, contractSent } from "./desired";
 import { enrollFollowUp, enrollMissingFollowUps, nextFreePosition, sequenceForLead, shiftFollowingCalls, stopFollowUp } from "./followup";
-import { clockToMinutes, DEFAULT_WORK_HOURS, delayMinutes, isCallSequence, isCallbackWindow, loadWorkHours, type CadenceDay, type CallSequenceId } from "./sequences";
-import { chicagoDay, chicagoLocalToIso, nextOpenCallInstant } from "./time";
+import { CALL_SEQUENCES, clockToMinutes, delayMinutes, isCallSequence, isCallbackWindow, type CadenceDay, type CallSequenceId } from "./sequences";
+import { chicagoDay, chicagoLocalToIso } from "./time";
 import { isPiCaseType, isSourceType, nameIsUnavailable, officialCaseType, standardLeadEmail, type LeadKind } from "./leads";
 import { isSourceCategory, leadSourceChoice } from "./source-options";
 import { toE164 } from "./phone";
@@ -426,8 +426,6 @@ export async function setNextAction(formData: FormData) {
         },
         "auto",
       ) ?? (lead.consultation_date ? "more_info" : "first_talk");
-    const hours = isCallSequence(jobSequence) ? (await loadWorkHours(supabase))[jobSequence] : DEFAULT_WORK_HOURS;
-    due = nextOpenCallInstant(due, hours);
     const body =
       jobSequence === "want_to_sign"
         ? "Follow up on the signature."
@@ -1290,8 +1288,7 @@ export async function saveCallbackPlan(formData: FormData) {
   const person = assigned ? matchStaff(assigned, staff) : null;
   const { data: lead } = await supabase.from("leads").select("consultation_date").eq("id", job.lead_id).maybeSingle();
   const consulted = Boolean(lead?.consultation_date);
-  const hours = isCallSequence(job.sequence) ? (await loadWorkHours(supabase))[job.sequence] : DEFAULT_WORK_HOURS;
-  const nextDue = nextOpenCallInstant(chicagoLocalToIso(due), hours);
+  const nextDue = chicagoLocalToIso(due);
   const { error: updateError } = await supabase
     .from("lead_jobs")
     .update({
@@ -2134,6 +2131,17 @@ export async function saveSequenceHours(formData: FormData) {
     weekend_caller: weekendCaller,
   });
   if (error) throw new Error(error.message);
+  // Saturday and Sunday are the same for every call sequence.
+  const { error: weekendError } = await supabase
+    .from("sequence_hours")
+    .update({
+      saturday_start: saturday.start,
+      saturday_end: saturday.end,
+      sunday_start: sunday.start,
+      sunday_end: sunday.end,
+    })
+    .in("sequence", [...CALL_SEQUENCES]);
+  if (weekendError) throw new Error(weekendError.message);
   revalidatePath("/sequences");
   revalidatePath("/");
   revalidatePath("/priority");

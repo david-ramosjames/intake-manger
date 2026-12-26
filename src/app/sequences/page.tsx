@@ -121,7 +121,7 @@ export default async function SequencesPage({
       <details className="mt-4 rounded-xl border border-slate-200 bg-white px-5 py-4">
         <summary className={`${buttonQuiet} w-fit cursor-pointer list-none`}>More options</summary>
         <p className="mt-2 text-xs text-slate-500">
-          Slack call reminders post during these hours. Uncheck Sat or Sun to pause that sequence’s call tags for the weekend.
+          Slack call reminders post during these hours. Saturday and Sunday apply to every sequence. Uncheck Sat or Sun to pause weekend call tags.
           The callback itself is still placed in the morning, lunch, or afternoon window on open days.
           Saturday and Sunday callback windows start at 9:00 AM. Weekdays still start at 8:30 AM.
           Weekend call tag overrides the weekday sticky owner for reminders that fall on an open Saturday or Sunday.

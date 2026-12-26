@@ -486,7 +486,7 @@ export async function pullForwardStaleCallJobs(
     if (Math.abs(nextDue - staffDue) > 90_000) {
       const hoursMap = await loadWorkHours(supabase);
       const anchorHours = isCallSequence(next.sequence) ? hoursMap[next.sequence] : DEFAULT_WORK_HOURS;
-      const anchorDue = nextOpenCallInstant(new Date(staffDue).toISOString(), anchorHours);
+      const anchorDue = new Date(staffDue).toISOString();
       const anchorMs = new Date(anchorDue).getTime();
       const { data: leadMeta } = await supabase
         .from("leads")

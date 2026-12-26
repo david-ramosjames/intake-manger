@@ -15,6 +15,45 @@ export function isSharedSeat(name: string | null | undefined): boolean {
     || /ramos james executive assistant/i.test(value);
 }
 
+export function isLegalAssistantSeat(name: string | null | undefined): boolean {
+  return /^legal assistant$/i.test(String(name || "").replace(/\s+/g, " ").trim());
+}
+
+const LEGAL_ASSISTANT_FIRST = new Set(["jackie", "roman"]);
+
+function firstName(name: string | null | undefined): string {
+  return String(name || "").trim().split(/\s+/)[0] || "";
+}
+
+function introducedAs(transcript: string, label: string): boolean {
+  const name = label.trim();
+  if (!transcript || name.length < 3) return false;
+  const esc = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const intro = new RegExp(
+    `(?:this is|i(?:'m| am)|my name is|speaking(?: with)?|hablas?\\s+con|le\\s+habla|mi\\s+nombre\\s+es|soy)\\s+${esc}\\b|\\b${esc}\\s+(?:speaking|here)`,
+    "i",
+  );
+  return intro.test(transcript);
+}
+
+/** The Legal Assistant login is Jackie or Roman. Name them from the call intro. */
+export function legalAssistantFromTranscript(
+  transcript: string | null | undefined,
+  staff: { name: string }[],
+): string | null {
+  const text = String(transcript || "");
+  if (!text) return null;
+  const people = staff.filter((person) => {
+    const first = firstName(person.name).toLowerCase();
+    if (!LEGAL_ASSISTANT_FIRST.has(first)) return false;
+    return staff.filter((other) => firstName(other.name).toLowerCase() === first).length === 1;
+  });
+  const hits = people.filter(
+    (person) => introducedAs(text, person.name) || introducedAs(text, firstName(person.name)),
+  );
+  return hits.length === 1 ? hits[0].name : null;
+}
+
 export function isIntakeRoster(name: string | null | undefined): boolean {
   return INTAKE_FIRST.test(String(name || "").trim());
 }

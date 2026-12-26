@@ -1,6 +1,6 @@
 import { Pool } from "pg";
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { handlersFromLegs, isSharedSeat, type HandlerLeg } from "./call-handlers";
+import { handlersFromLegs, isLegalAssistantSeat, isSharedSeat, legalAssistantFromTranscript, type HandlerLeg } from "./call-handlers";
 import { consultationOrQualified, isCallJob, leadHandlerNames, type LeadCallJobs } from "./call-grade";
 import { loadStaff, matchStaff } from "./identity";
 import { listQuoUsers } from "./quo-settings";
@@ -20,12 +20,53 @@ async function quoHandlerNames(supabase: SupabaseClient): Promise<Map<string, st
     const named = matchStaff(user.name, staff)?.name ?? null;
     const fromSeat = !named && isSharedSeat(user.name) && email ? byEmail.get(email) ?? null : null;
     const preferred = named || fromSeat;
-    if (preferred) byId.set(user.id, preferred);
+    if (preferred && !isLegalAssistantSeat(user.name)) byId.set(user.id, preferred);
   }
   return byId;
 }
 
-/** Earliest screen and intake handlers per lead — Quo answeredBy only, never transcript guesses. */
+async function legalAssistantSeatIds(): Promise<Set<string>> {
+  const users = await listQuoUsers();
+  return new Set(users.filter((user) => isLegalAssistantSeat(user.name)).map((user) => user.id));
+}
+
+async function transcriptsForCalls(supabase: SupabaseClient, callIds: string[]): Promise<Map<string, string>> {
+  const byCall = new Map<string, string>();
+  const ids = [...new Set(callIds.filter(Boolean))];
+  for (let index = 0; index < ids.length; index += 100) {
+    const chunk = ids.slice(index, index + 100);
+    const { data, error } = await supabase
+      .from("intake_interactions")
+      .select("source_id, transcript")
+      .in("source_id", chunk);
+    if (error) throw new Error(error.message);
+    for (const row of data ?? []) {
+      const id = String(row.source_id || "");
+      const transcript = String(row.transcript || "").trim();
+      if (!id || !transcript || byCall.has(id)) continue;
+      byCall.set(id, transcript);
+    }
+  }
+  return byCall;
+}
+
+function nameForCallActor(
+  actorId: string | null | undefined,
+  callId: string | null | undefined,
+  nameById: Map<string, string>,
+  seatIds: Set<string>,
+  transcripts: Map<string, string>,
+  staff: Awaited<ReturnType<typeof loadStaff>>,
+): string | null {
+  const id = String(actorId || "").trim();
+  if (!id) return null;
+  const mapped = nameById.get(id);
+  if (mapped) return matchStaff(mapped, staff)?.name ?? null;
+  if (!callId || !seatIds.has(id)) return null;
+  return legalAssistantFromTranscript(transcripts.get(callId), staff);
+}
+
+/** Earliest screen and intake handlers per lead. A named Quo user is the person. The Legal Assistant login is Jackie or Roman, from the call intro. */
 export async function loadLeadCallJobs(
   supabase: SupabaseClient,
   leadIds: string[],
@@ -43,8 +84,9 @@ export async function loadLeadCallJobs(
   };
   const chunks: string[][] = [];
   for (let index = 0; index < leadIds.length; index += 100) chunks.push(leadIds.slice(index, index + 100));
-  const [nameById, staff, ...pages] = await Promise.all([
+  const [nameById, seatIds, staff, ...pages] = await Promise.all([
     quoHandlerNames(supabase),
+    legalAssistantSeatIds(),
     loadStaff(supabase),
     ...chunks.map(async (chunk) => {
       const { data, error } = await supabase
@@ -71,12 +113,13 @@ export async function loadLeadCallJobs(
     }
   }
   const named = (value: string | null | undefined) => matchStaff(value, staff)?.name ?? null;
+  const transcripts = await transcriptsForCalls(supabase, callIds);
 
   for (const row of rows) {
     if (!row.lead_id) continue;
     const current = byLead.get(row.lead_id) ?? { screenBy: null, intakeBy: null };
     const quoId = row.call_id ? answeredBy.get(row.call_id) : null;
-    const fromQuo = quoId ? named(nameById.get(quoId)) : null;
+    const fromQuo = nameForCallActor(quoId, row.call_id, nameById, seatIds, transcripts, staff);
     const jobs = isCallJob(row.jobs) ? row.jobs : null;
     const screen = jobs === "intake" ? null : fromQuo || named(row.screen_handler_name) || named(row.handler_name);
     const intakeName = jobs === "intake" ? fromQuo || named(row.intake_handler_name) || named(row.handler_name) : named(row.intake_handler_name);
@@ -107,14 +150,19 @@ export async function loadLeadCallJobs(
       if (id && who && !who.startsWith("SY")) answeredBy.set(id, who);
     }
   }
+  const missingTranscripts = [...callByLead.values()].filter((callId) => !transcripts.has(callId));
+  if (missingTranscripts.length) {
+    const extra = await transcriptsForCalls(supabase, missingTranscripts);
+    for (const [callId, transcript] of extra) transcripts.set(callId, transcript);
+  }
   for (const [leadId, callId] of callByLead) {
-    const name = named(nameById.get(answeredBy.get(callId) || ""));
+    const name = nameForCallActor(answeredBy.get(callId), callId, nameById, seatIds, transcripts, staff);
     if (!name) continue;
     const current = byLead.get(leadId) ?? { screenBy: null, intakeBy: null };
     if (!current.screenBy) current.screenBy = name;
     byLead.set(leadId, current);
   }
-  await applyPhoneCallHandlers(supabase, leadIds, byLead, nameById);
+  await applyPhoneCallHandlers(supabase, leadIds, byLead, nameById, seatIds, staff);
   return byLead;
 }
 
@@ -132,7 +180,7 @@ function callActor(direction: string, answeredBy: string | null, userId: string 
   return id;
 }
 
-type PhoneCall = { at: number; phone: string; actorId: string; seconds: number };
+type PhoneCall = { at: number; phone: string; actorId: string; seconds: number; callId: string };
 
 async function phoneCalls(sinceIso: string, phones: Set<string>): Promise<PhoneCall[]> {
   const connectionString = process.env.REPORTING_DATABASE_URL?.trim();
@@ -151,9 +199,11 @@ async function phoneCalls(sinceIso: string, phones: Set<string>): Promise<PhoneC
       user_id: string | null;
       answered_by: string | null;
       created_at: Date | string;
+      call_id: string | null;
       participants: unknown;
     }>(
       `SELECT direction, duration_sec, user_id, answered_by, created_at,
+              payload_json #>> '{data,object,id}' AS call_id,
               payload_json #> '{data,object,participants}' AS participants
        FROM quo_calls
        WHERE created_at >= $1
@@ -185,7 +235,7 @@ async function phoneCalls(sinceIso: string, phones: Set<string>): Promise<PhoneC
       for (const item of list) {
         const phone = last10(typeof item === "string" ? item : "");
         if (!phone || FIRM_PHONES.has(phone) || !phones.has(phone)) continue;
-        calls.push({ at, phone, actorId, seconds: Number(row.duration_sec) || 0 });
+        calls.push({ at, phone, actorId, seconds: Number(row.duration_sec) || 0, callId: String(row.call_id || "") });
       }
     }
     return calls;
@@ -201,6 +251,8 @@ async function applyPhoneCallHandlers(
   leadIds: string[],
   byLead: Map<string, LeadCallJobs>,
   nameById: Map<string, string>,
+  seatIds: Set<string>,
+  staff: Awaited<ReturnType<typeof loadStaff>>,
 ) {
   if (!leadIds.length || !process.env.REPORTING_DATABASE_URL?.trim()) return;
   const leads: {
@@ -232,6 +284,10 @@ async function applyPhoneCallHandlers(
   const earliest = Math.min(...leads.map((lead) => lead.createdAt)) - 2 * 60 * 60 * 1000;
   const since = new Date(Math.max(earliest, Date.now() - 45 * 24 * 60 * 60 * 1000)).toISOString();
   const calls = await phoneCalls(since, new Set(leads.map((lead) => lead.phone)));
+  const transcripts = await transcriptsForCalls(
+    supabase,
+    calls.filter((call) => seatIds.has(call.actorId)).map((call) => call.callId),
+  ).catch(() => new Map<string, string>());
   const byPhone = new Map<string, typeof leads>();
   for (const lead of leads) {
     const list = byPhone.get(lead.phone) ?? [];
@@ -244,7 +300,7 @@ async function applyPhoneCallHandlers(
     const candidates = (byPhone.get(call.phone) ?? []).filter((lead) => call.at >= lead.createdAt - 2 * 60 * 60 * 1000);
     const lead = candidates.length ? candidates[candidates.length - 1] : null;
     if (!lead || call.at > lead.createdAt + 45 * 24 * 60 * 60 * 1000) continue;
-    const name = nameById.get(call.actorId);
+    const name = nameForCallActor(call.actorId, call.callId, nameById, seatIds, transcripts, staff);
     if (!name) continue;
     const list = legs.get(lead.id) ?? [];
     list.push({ at: call.at, name, seconds: call.seconds });

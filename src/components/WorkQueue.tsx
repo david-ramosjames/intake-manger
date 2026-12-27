@@ -989,6 +989,7 @@ const TYPE_SHADE: Record<string, string> = {
   "Other Injury": "bg-orange-50 text-orange-900",
   "Dog Bite": "bg-yellow-50 text-yellow-900",
   TBD: "bg-stone-50 text-stone-600",
+  Unknown: "bg-stone-50 text-stone-600",
 };
 
 function TypeValue({ value }: { value: string }) {

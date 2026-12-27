@@ -225,7 +225,6 @@ const SOURCE_PHRASES: { pattern: RegExp; source: string }[] = [
   { pattern: /\bbing\b/i, source: "Bing" },
   { pattern: /\bradio\b/i, source: "Radio" },
   { pattern: /\btv\b/i, source: "TV" },
-  { pattern: /walk[\s-]?in|in person/i, source: "Walk-in" },
   { pattern: /web\s*chat/i, source: "Web chat" },
   { pattern: /previous client|prior client|former client/i, source: "Previous client" },
   { pattern: /returning client|return(?:ing)? client|called before/i, source: "Returning client" },
@@ -253,6 +252,8 @@ function sourceInSnippet(snippet: string, labeled: boolean): { source: string; t
   const direct = canonicalLeadSource(cleaned);
   if (direct.type) return { source: direct.source, type: direct.type };
   if (/family law/i.test(cleaned)) return null;
+  // Only an explicit Source line can say walk-in. Callers mention walking and meeting in person.
+  if (labeled && /\bwalk[\s-]?in\b/i.test(cleaned)) return sourceByName("Walk-in");
   for (const phrase of SOURCE_PHRASES) {
     if (phrase.pattern.test(cleaned)) return sourceByName(phrase.source);
   }
@@ -318,6 +319,7 @@ export function leadSourceFromText(text: string | null | undefined): { source: s
 
 export const PI_CASE_TYPES = [
   "TBD",
+  "Unknown",
   "Auto Accident",
   "Commercial / 18 Wheeler",
   "Dog Bite",
@@ -667,8 +669,15 @@ export function inferredCaseType(summary: string | null | undefined, caseDetail?
   return narrativeCaseType(`${summary ?? ""}\n${caseDetail ?? ""}`);
 }
 
+/** Drop a staff pitch that lists several kinds of cases the firm handles. */
+function withoutServicePitch(body: string): string {
+  const kind = String.raw`(?:car accident|auto accident|truck accident|work(?:place)? injury|job injury|slip[\s-]*and[\s-]*fall|dog bite|accidente de (?:auto|carro)|accidente laboral)s?`;
+  const list = new RegExp(String.raw`\b${kind}(?:\s*,\s*(?:or\s+|and\s+|o\s+|y\s+)?(?:an?\s+)?${kind}|\s+(?:or|o)\s+(?:an?\s+)?${kind})+`, "gi");
+  return body.replace(list, " ");
+}
+
 function narrativeCaseType(text: string | null | undefined): string | null {
-  const body = foldCaseText(text ?? "");
+  const body = withoutServicePitch(foldCaseText(text ?? ""));
   if (/\b(?:child abuse|sexual assault|molest)\b/i.test(body)) return "Sexual Assault / Child Abuse";
   if (/\bdog bite|bitten by (?:a |the )?(?:\w+ )?dog|attacked by (?:a |the )?(?:\w+ )?dogs?\b|mordedura de perro\b/i.test(body)) return "Dog Bite";
   if (/\bwrongful death\b/i.test(body)) return "Wrongful Death";
@@ -680,7 +689,7 @@ function narrativeCaseType(text: string | null | undefined): string | null {
   if (/\b(?:no injuries|property damage only)\b/i.test(body)) return "TBD";
   if (/\b(?:car accident|auto accident|rear-?ended|motorcycle|other driver|hit and run|accidente automovilistico|accidente de (?:auto|carro|motocicleta))\b/i.test(body)) return "Auto Accident";
   if (premisesNarrative(body)) return "Premises Liability";
-  if (/\b(?:immigration|divorce|child support|criminal defense|family law)\b/i.test(body)) return "Non-PI Legal Matter";
+  if (/\b(?:immigration|inmigracion|divorce|divorcio|child support|child custody|custody and visitation|custody-related|criminal (?:defense|attorney|lawyer|law|case|matter|charges?)|family law|family (?:attorney|lawyer)|employment (?:attorney|lawyer|law|discrimination|matter)|wrongful termination|bankruptcy|eviction|probate|tenant'?s? rights|real estate)\b/i.test(body)) return "Non-PI Legal Matter";
   if (/\b(?:injur(?:y|ed|ies)|hurt)\b/i.test(body)) return "Other Injury";
   return null;
 }
@@ -691,6 +700,7 @@ export function isPiCaseType(value: string | null | undefined): boolean {
 }
 
 export function officialCaseType(value: string | null | undefined): (typeof PI_CASE_TYPES)[number] | "Unknown / No Response" | null {
+  if (/^(?:t:\s*)?unknown$/i.test(cleanFact(value ?? ""))) return "Unknown";
   const raw = usableFact(value);
   if (!raw) return null;
   const text = foldCaseText(raw.replace(/^t:\s*/i, ""));
@@ -700,7 +710,7 @@ export function officialCaseType(value: string | null | undefined): (typeof PI_C
   return CASE_TYPE_ALIASES[key] ?? PI_CASE_TYPES.find((item) => item.toLowerCase() === key) ?? null;
 }
 
-/** Case types for a dropdown. Only the standard list. Unknown is not offered. */
+/** Case types for a dropdown. Only the standard list. */
 export function caseTypeChoices(_current?: string | null): string[] {
   return [...PI_CASE_TYPES];
 }
@@ -712,9 +722,8 @@ export function canonicalCaseType(value: string | null | undefined): string | nu
 export function suggestedCaseType(lead: { case_type: string | null; case_detail?: string | null; summary?: string | null }): string {
   const official = officialCaseType(lead.case_type);
   const inferred = narrativeCaseType(`${lead.summary ?? ""}\n${lead.case_detail ?? ""}`);
-  if (official && official !== "Unknown / No Response" && official !== "Other Injury") return official;
-  if (inferred && inferred !== "Other Injury") return inferred;
   if (official && official !== "Unknown / No Response") return official;
+  if (inferred && inferred !== "Other Injury") return inferred;
   if (inferred) return inferred;
   const stored = canonicalCaseType(lead.case_type);
   if (stored && stored.length <= 40) return stored;

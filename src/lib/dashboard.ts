@@ -1,7 +1,6 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { Pool } from "pg";
 import { isWorkLead } from "@/lib/caller-class";
-import { slackMessageUrl } from "@/lib/leads";
+import { officialCaseType, slackMessageUrl } from "@/lib/leads";
 import { milestoneDesired, milestoneQualified, milestoneSigned } from "@/lib/desired";
 import { averageCallGrade } from "@/lib/call-grade";
 import { priorityPlace } from "@/lib/next-step";
@@ -168,12 +167,6 @@ function isDay(value: string | undefined): value is string {
 function addDays(day: string, days: number): string {
   const [year, month, date] = day.split("-").map(Number);
   return new Date(Date.UTC(year, month - 1, date + days)).toISOString().slice(0, 10);
-}
-
-function daysBetween(start: string, end: string): number {
-  const [y1, m1, d1] = start.split("-").map(Number);
-  const [y2, m2, d2] = end.split("-").map(Number);
-  return Math.round((Date.UTC(y2, m2 - 1, d2) - Date.UTC(y1, m1 - 1, d1)) / 86_400_000);
 }
 
 export function formatPeriod(start: string, end: string): string {
@@ -344,125 +337,11 @@ function declinedLegalLead(lead: CohortLead): boolean {
   return nonPi || unwanted;
 }
 
-const VOICEMAIL =
-  /\b(voicemail|voice mail|left (a |your )?(message|voicemail)|after the (tone|beep)|mailbox is full|please leave (a |your )?message|no answer|not answered|didn'?t answer|did not answer|went to voicemail|was not answered|unable to reach|nobody answered|no one answered)\b/i;
-
-function bareOptOut(text: string): boolean {
-  const cleaned = text
-    .trim()
-    .toLowerCase()
-    .replace(/[^a-z\s]/g, "")
-    .replace(/\s+/g, " ");
-  return ["stop", "stopall", "unsubscribe", "cancel", "end", "quit", "no", "no thanks", "no thank you"].includes(cleaned);
-}
-
-function substantiveReply(text: string | null): boolean {
-  const body = (text || "").trim();
-  if (body.length < 2 || bareOptOut(body)) return false;
-  return true;
-}
-
-function liveCall(direction: string, text: string, duration: number | null): boolean {
-  if (VOICEMAIL.test(text)) return false;
-  const outbound = /out/i.test(direction);
-  const body = text.trim();
-  if (!outbound) return true;
-  if (duration != null && duration < 90) return body.length >= 240;
-  return body.length >= 80;
-}
-
-function meaningfulContact(row: {
-  type: string | null;
-  direction: string | null;
-  content: string | null;
-  transcript: string | null;
-  duration: number | null;
-}): boolean {
-  const type = (row.type || "").toLowerCase();
-  const direction = (row.direction || "").toLowerCase();
-  if (type === "missed_call" || type === "voicemail" || type === "sona_call") return false;
-  if (type === "text") return (direction === "inbound" || direction === "incoming") && substantiveReply(row.content);
-  if (type !== "call") return false;
-  const text = `${row.content || ""}\n${row.transcript || ""}`.slice(0, 4000);
-  return liveCall(direction, text, row.duration);
-}
-
-async function callDurations(ids: string[]): Promise<Map<string, number>> {
-  const connectionString = process.env.REPORTING_DATABASE_URL?.trim();
-  const unique = [...new Set(ids.filter(Boolean))].slice(0, 4000);
-  if (!connectionString || !unique.length) return new Map();
-  const local = /localhost|127\.0\.0\.1/.test(connectionString);
-  const pool = new Pool({
-    connectionString,
-    ssl: local ? false : { rejectUnauthorized: false },
-    max: 1,
-    connectionTimeoutMillis: 4000,
-    query_timeout: 4000,
-  });
-  try {
-    const result = await pool.query<{ call_id: string; duration_sec: number | null }>(
-      "select call_id, max(duration_sec)::int as duration_sec from quo_calls where call_id = any($1::text[]) group by call_id",
-      [unique],
-    );
-    const durations = new Map<string, number>();
-    for (const row of result.rows) {
-      if (row.call_id && row.duration_sec != null && Number.isFinite(Number(row.duration_sec))) {
-        durations.set(row.call_id, Number(row.duration_sec));
-      }
-    }
-    return durations;
-  } catch {
-    return new Map();
-  } finally {
-    await pool.end().catch(() => undefined);
-  }
-}
-
-async function neverConnected(supabase: SupabaseClient, leads: CohortLead[]): Promise<{ never: number; ids: string[] }> {
-  const arrivalAt = new Map<string, number>();
-  for (const lead of leads) {
-    const stamp = lead.created_at ? Date.parse(lead.created_at) : Date.parse(chicagoLocalToIso(`${arrivalDay(lead)}T00:00`));
-    if (Number.isFinite(stamp)) arrivalAt.set(lead.id, stamp);
-  }
-  const sequenceMs = 16 * 24 * 60 * 60 * 1000;
-  const ids = [...arrivalAt.keys()];
-  const touches = await mapSlices(ids, 80, async (slice) => {
-    const { data, error } = await supabase
-      .from("intake_interactions")
-      .select("lead_id, type, direction, content, transcript, occurred_at, source_id")
-      .in("type", ["call", "text", "missed_call", "sona_call", "voicemail"])
-      .in("lead_id", slice);
-    if (error) throw new Error(error.message);
-    return (data ?? []) as {
-      lead_id: string | null;
-      type: string | null;
-      direction: string | null;
-      content: string | null;
-      transcript: string | null;
-      occurred_at: string | null;
-      source_id: string | null;
-    }[];
-  });
-  const durations = await callDurations(touches.map((row) => row.source_id || "").filter(Boolean));
-  const connected = new Set<string>();
-  for (const row of touches) {
-    if (!row.lead_id || connected.has(row.lead_id)) continue;
-    const start = arrivalAt.get(row.lead_id);
-    const at = row.occurred_at ? Date.parse(row.occurred_at) : Number.NaN;
-    if (start == null || !Number.isFinite(at) || at < start || at > start + sequenceMs) continue;
-    if (
-      meaningfulContact({
-        type: row.type,
-        direction: row.direction,
-        content: row.content,
-        transcript: row.transcript,
-        duration: row.source_id ? durations.get(row.source_id) ?? null : null,
-      })
-    ) {
-      connected.add(row.lead_id);
-    }
-  }
-  return { never: ids.filter((id) => !connected.has(id)).length, ids };
+/** An unknown case type on a lead closed as Lost — Unresponsive. */
+function neverConnected(lead: CohortLead): boolean {
+  if (lead.lead_status !== "Lost" || lead.close_reason !== "no_response") return false;
+  const type = officialCaseType(lead.case_type);
+  return !type || type === "Unknown" || type === "TBD" || type === "Unknown / No Response";
 }
 
 export async function loadDashboardReport(
@@ -506,14 +385,10 @@ export async function loadDashboardReport(
   for (const lead of cohort) {
     if (declinedIds.has(lead.id) && (lead.lead_status === "Referred" || lead.close_reason === "referred")) referred.add(lead.id);
   }
-  const oldLeads = cohort.filter((lead) => {
-    const day = arrivalDay(lead);
-    return day && daysBetween(day, period.end) >= 16;
-  });
+  const never = cohort.filter(neverConnected).length;
 
-  const [sendResult, neverResult, inbox, speed, consults, signedInPeriod, callQuality] = await Promise.all([
+  const [sendResult, inbox, speed, consults, signedInPeriod, callQuality] = await Promise.all([
     sendsPromise,
-    neverConnected(supabase, oldLeads),
     inboxPromise,
     speedPromise,
     consultsPromise,
@@ -524,8 +399,6 @@ export async function loadDashboardReport(
   for (const row of sendResult.data ?? []) {
     if (row.lead_id && declinedIds.has(row.lead_id)) referred.add(row.lead_id);
   }
-  const never = neverResult.never;
-  const oldIds = neverResult.ids;
 
   const answer = percent(inbox.total.answered, inbox.total.incoming);
   const leadsAnswer = percent(inbox.leads.answered, inbox.leads.incoming);
@@ -534,7 +407,7 @@ export async function loadDashboardReport(
   const leadLines = LEADS_ANSWER_INBOXES.join(" and ");
   const wanted = percent(signedDesired, desiredLeads.length);
   const referral = percent(referred.size, declinedIds.size);
-  const neverRate = percent(never, oldIds.length);
+  const neverRate = percent(never, cohort.length);
   const qualification = percent(qualified, cohort.length);
   const conversion = percent(signedCohort, cohort.length);
   const speedRate = percent(speed.met, speed.total);
@@ -606,12 +479,12 @@ export async function loadDashboardReport(
         label: "Never connected",
         display: showPercent(neverRate),
         goal: "Goal < 5%",
-        detail: oldIds.length
-          ? `${neverTone === "short" ? "Above the limit" : statusWord(neverTone)} · ${never} of ${oldIds.length} leads through the 16-day sequence`
-          : "No leads in this period have finished the 16-day sequence",
+        detail: neverRate == null
+          ? statusWord(neverTone)
+          : `${neverTone === "short" ? "Above the limit" : statusWord(neverTone)} · ${never} of ${cohort.length} leads`,
         definition:
-          "Leads that finished the 16-day follow-up with no meaningful two-way contact, divided by leads that arrived in this period and are old enough for that sequence to finish. An outbound attempt, a voicemail, a missed call, or a Sona call is not a connection. A live conversation counts, even a short one. A call counts as live unless the transcript or summary identifies a voicemail or an unanswered attempt. When call length is available, a call under 90 seconds counts only when the transcript still shows a conversation. An inbound text counts when it says something other than STOP or NO.",
-        tone: oldIds.length ? neverTone : "empty",
+          "Leads closed as Lost with the reason Unresponsive and an unknown case type (Unknown, TBD, or blank), divided by all leads that arrived in this period.",
+        tone: neverTone,
       },
       {
         label: "Qualification rate",

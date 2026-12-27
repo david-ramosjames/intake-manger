@@ -62,7 +62,8 @@ function dayStart(value: string | null | undefined): Date | null {
 export function renderStep(body: string, lead: { lead_name: string | null; case_type: string | null }): string {
   const rawName = lead.lead_name?.trim().split(/\s+/)[0] || "";
   const name = !rawName || nameIsUnavailable(rawName) ? "there" : rawName;
-  const caseType = lead.case_type?.trim() || "case";
+  const storedType = lead.case_type?.trim() || "";
+  const caseType = !storedType || /^unknown$/i.test(storedType) ? "case" : storedType;
   return body.replaceAll("{{name}}", name).replaceAll("{{case_type}}", caseType);
 }
 

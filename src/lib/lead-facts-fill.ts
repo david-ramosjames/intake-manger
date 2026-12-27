@@ -18,8 +18,32 @@ function leadIsOpen(lead: FactLead): boolean {
   return lead.lead_status !== "Lost" && lead.lead_status !== "Referred" && lead.lead_status !== "Promoted" && lead.lead_status !== "Signed";
 }
 
+/** Leads whose case type the call model already chose. */
+async function modelTypedLeads(supabase: SupabaseClient, leads: FactLead[]): Promise<Set<string>> {
+  const ids = leads
+    .filter((lead) => {
+      if (!leadIsOpen(lead)) return false;
+      const stored = officialCaseType(lead.case_type);
+      return stored === "Other Injury" || stored === "TBD";
+    })
+    .map((lead) => lead.id);
+  const typed = new Set<string>();
+  for (let index = 0; index < ids.length; index += 80) {
+    const { data, error } = await supabase
+      .from("lead_events")
+      .select("lead_id")
+      .eq("event_type", "case_type")
+      .eq("actor", "quo-router")
+      .in("lead_id", ids.slice(index, index + 80));
+    if (error) throw new Error(error.message);
+    for (const row of data ?? []) typed.add(row.lead_id as string);
+  }
+  return typed;
+}
+
 /** Fill a missing name, and replace a stored Other Injury when the call notes describe a more specific case. */
 export async function fillLeadFacts(supabase: SupabaseClient, leads: FactLead[]): Promise<void> {
+  const modelTyped = await modelTypedLeads(supabase, leads);
   for (const lead of leads) {
     if (!leadIsOpen(lead)) continue;
     const patch: { lead_name?: string; case_type?: string } = {};
@@ -29,7 +53,7 @@ export async function fillLeadFacts(supabase: SupabaseClient, leads: FactLead[])
     }
     const stored = officialCaseType(lead.case_type);
     const inferred = inferredCaseType(lead.summary, lead.case_detail);
-    if (inferred && inferred !== "Other Injury" && inferred !== "TBD" && (!stored || stored === "Other Injury" || stored === "TBD")) {
+    if (!modelTyped.has(lead.id) && inferred && inferred !== "Other Injury" && inferred !== "TBD" && (!stored || stored === "Other Injury" || stored === "TBD")) {
       patch.case_type = inferred;
     }
     if (!patch.lead_name && !patch.case_type) continue;

@@ -498,6 +498,36 @@ export async function listRecentInboundCalls(days: number): Promise<CallrailInbo
   return calls;
 }
 
+export type CallrailSourcedCall = CallrailInboundCall & { source: string | null };
+
+/** Every inbound call in a date range with its CallRail source. Throws when the list is incomplete. */
+export async function listInboundCallSources(startDate: string, endDate: string, phone?: string): Promise<CallrailSourcedCall[]> {
+  const calls: CallrailSourcedCall[] = [];
+  const digits = phone ? phone.replace(/\D/g, "").slice(-10) : "";
+  for (let page = 1; ; page += 1) {
+    if (page > 12) throw new Error("CallRail call list was too long to read.");
+    const params = new URLSearchParams({
+      start_date: startDate,
+      end_date: endDate,
+      direction: "inbound",
+      per_page: "250",
+      page: String(page),
+    });
+    if (digits.length === 10) params.set("search", digits);
+    const payload = await callrail(`/calls.json?${params.toString()}`);
+    const list = Array.isArray(payload.calls) ? payload.calls : [];
+    for (const row of list) {
+      const call = inboundCallFromRow(row);
+      if (!call) continue;
+      const source = String((row as { source?: string | null }).source ?? "").trim() || null;
+      calls.push({ ...call, source });
+    }
+    const total = Number(payload.total_pages ?? page);
+    if (page >= total || list.length === 0) break;
+  }
+  return calls;
+}
+
 /** Form list date filters CallRail documents: date_range values, not calls-only start_date. */
 function formDateRangesForStart(startDate: string): string[] {
   // recent is the previous 7 days including today. Stay one day inside that window.

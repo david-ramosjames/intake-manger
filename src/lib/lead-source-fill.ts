@@ -1,6 +1,9 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { attachCallrailSources } from "@/lib/callrail";
+import { isWorkLead } from "@/lib/caller-class";
+import { attachCallrailSources, callrailCallId, callrailConfigured, listInboundCallSources, type CallrailSourcedCall } from "@/lib/callrail";
 import { isSourceType, leadSourceFromText } from "@/lib/leads";
+import { phoneTail } from "@/lib/phone";
+import { isPracticeTestPhone } from "@/lib/test-phone";
 import { findSourceOption, isSourceCategory, resolveCallrailSource, type SourceCategory } from "@/lib/source-options";
 
 type SourceLead = {
@@ -14,6 +17,12 @@ type SourceLead = {
   lead_date?: string | null;
   created_at?: string;
   callrail_call_id?: string | null;
+  source_channel?: string | null;
+  arrival?: string | null;
+  phone?: string | null;
+  phone_e164?: string | null;
+  lead_status?: string | null;
+  caller_class?: string | null;
 };
 
 type SourcePatch = {
@@ -38,6 +47,32 @@ function patchFromKnown(raw: string | null | undefined, lead: SourceLead): Sourc
   };
 }
 
+const DIRECT_CALL_EVENT = "lead_source_default";
+const DIRECT_CALL_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
+const CALLRAIL_LOOKBACK_MS = 6 * 60 * 60 * 1000;
+const CALLRAIL_AFTER_MS = 15 * 60 * 1000;
+const PHONE_ARRIVALS = new Set(["missed", "sona", "human_call", "qualified_call"]);
+const CLOSED_STATUSES = new Set(["Signed", "Promoted", "Lost", "Referred"]);
+
+/** Leads holding an automatic Direct > Call that no staff member has saved yet. */
+const provisional = new WeakSet<SourceLead>();
+
+function isPhoneLead(lead: SourceLead): boolean {
+  if (lead.arrival === "form" || lead.arrival === "manual") return false;
+  if (lead.source_channel) return lead.source_channel === "Call";
+  return PHONE_ARRIVALS.has(lead.arrival ?? "");
+}
+
+function recentOpenPhoneLead(lead: SourceLead): boolean {
+  if (!isPhoneLead(lead) || CLOSED_STATUSES.has(lead.lead_status ?? "") || !isWorkLead(lead)) return false;
+  const created = Date.parse(lead.created_at ?? "");
+  return Number.isFinite(created) && Date.now() - created <= DIRECT_CALL_WINDOW_MS;
+}
+
+function leadPhone(lead: SourceLead): string {
+  return lead.phone_e164 || lead.phone || "";
+}
+
 async function saveSource(supabase: SupabaseClient, lead: SourceLead, patch: SourcePatch): Promise<boolean> {
   const nextType = patch.type;
   const nextCategory = patch.category;
@@ -48,7 +83,7 @@ async function saveSource(supabase: SupabaseClient, lead: SourceLead, patch: Sou
   ) {
     return false;
   }
-  const { error } = await supabase
+  const update = supabase
     .from("leads")
     .update({
       lead_source: patch.source,
@@ -56,7 +91,14 @@ async function saveSource(supabase: SupabaseClient, lead: SourceLead, patch: Sou
       ...(nextCategory ? { source_category: nextCategory } : {}),
     })
     .eq("id", lead.id);
-  if (error) return false;
+  if (provisional.has(lead)) {
+    if (patch.source === "Call") return false;
+    const { data, error } = await update.eq("lead_source", "Call").select("id");
+    if (error || !data?.length) return false;
+  } else {
+    const { error } = await update;
+    if (error) return false;
+  }
   lead.lead_source = patch.source;
   lead.source_type = nextType;
   if (nextCategory) lead.source_category = nextCategory;
@@ -94,8 +136,172 @@ function preferCardSourceFromText(lead: SourceLead, current: SourcePatch | null)
   return current;
 }
 
+type SourceEvent = { lead_id: string; event_type: string; payload: Record<string, unknown> | null; created_at: string };
+
+async function sourceEvents(supabase: SupabaseClient, ids: string[]): Promise<SourceEvent[] | null> {
+  if (!ids.length) return [];
+  const { data, error } = await supabase
+    .from("lead_events")
+    .select("lead_id, event_type, payload, created_at")
+    .in("lead_id", ids)
+    .in("event_type", [DIRECT_CALL_EVENT, "lead_details", "updated", "created"])
+    .order("created_at", { ascending: true })
+    .limit(2000);
+  if (error) return null;
+  return (data ?? []) as SourceEvent[];
+}
+
+function staffSourceEvent(event: SourceEvent): boolean {
+  if (event.event_type === DIRECT_CALL_EVENT) return false;
+  if (event.event_type === "created") return true;
+  const payload = event.payload ?? {};
+  if (event.event_type === "lead_details") return Boolean(payload.lead_source || payload.source_type);
+  return ["lead_source", "source_type", "source_category"].some((key) => key in payload && payload[key] != null);
+}
+
+function holdsDirectCall(lead: SourceLead): boolean {
+  return lead.lead_source === "Call" && lead.source_type === "Marketing" && lead.source_category === "Direct";
+}
+
+function canDefaultDirectCall(lead: SourceLead): boolean {
+  if (lead.lead_source?.trim() || !recentOpenPhoneLead(lead)) return false;
+  if (lead.callrail_call_id?.trim() || callrailCallId(lead.case_detail) || /callrail\.com/i.test(lead.case_detail ?? "")) return false;
+  if (isSourceType(lead.source_type) && lead.source_type !== "Unknown" && lead.source_type !== "Marketing") return false;
+  if (lead.source_category && lead.source_category !== "Direct") return false;
+  const phone = leadPhone(lead);
+  return phoneTail(phone).length === 10 && !isPracticeTestPhone(phone);
+}
+
+function dayAround(iso: string, days: number): string {
+  return new Date(Date.parse(iso) + days * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+}
+
+function callrailCallFor(lead: SourceLead, calls: readonly CallrailSourcedCall[]): CallrailSourcedCall | null {
+  const created = Date.parse(lead.created_at ?? "");
+  const tail = phoneTail(leadPhone(lead));
+  const matches = calls
+    .filter((call) => {
+      if (phoneTail(call.phone) !== tail) return false;
+      const at = Date.parse(call.startedAt);
+      return Number.isFinite(at) && at >= created - CALLRAIL_LOOKBACK_MS && at <= created + CALLRAIL_AFTER_MS;
+    })
+    .sort((a, b) => Date.parse(a.startedAt) - Date.parse(b.startedAt));
+  return matches[0] ?? null;
+}
+
+async function saveIfBlank(supabase: SupabaseClient, lead: SourceLead, patch: SourcePatch): Promise<boolean> {
+  const update = supabase
+    .from("leads")
+    .update({
+      lead_source: patch.source,
+      source_type: patch.type,
+      ...(patch.category ? { source_category: patch.category } : {}),
+    })
+    .eq("id", lead.id);
+  const { data, error } = await (lead.lead_source == null ? update.is("lead_source", null) : update.eq("lead_source", lead.lead_source)).select("id");
+  if (error || !data?.length) return false;
+  lead.lead_source = patch.source;
+  lead.source_type = patch.type;
+  if (patch.category) lead.source_category = patch.category;
+  return true;
+}
+
+/** A phone lead with no CallRail call and no named source came in as a direct call. */
+async function fillDirectCalls(supabase: SupabaseClient, leads: SourceLead[], recheckTouches: boolean): Promise<number> {
+  if (!callrailConfigured()) return 0;
+  let candidates = leads.filter(canDefaultDirectCall).slice(0, 20);
+  if (!candidates.length) return 0;
+  if (recheckTouches) {
+    const { data, error } = await supabase
+      .from("intake_interactions")
+      .select("lead_id, content, transcript")
+      .in("lead_id", candidates.map((lead) => lead.id))
+      .order("occurred_at", { ascending: false })
+      .limit(400);
+    if (error || (data?.length ?? 0) >= 400) return 0;
+    const rows = (data ?? []) as { lead_id: string | null; content?: string | null; transcript?: string | null }[];
+    candidates = candidates.filter((lead) => {
+      const text = rows.filter((row) => row.lead_id === lead.id).flatMap((row) => [row.content, row.transcript]).filter(Boolean).join("\n");
+      return !patchFromKnown(leadSourceFromText(text)?.source ?? null, lead);
+    });
+    if (!candidates.length) return 0;
+  }
+  const events = await sourceEvents(supabase, candidates.map((lead) => lead.id));
+  if (!events) return 0;
+  const touched = new Set(events.filter(staffSourceEvent).map((event) => event.lead_id));
+  const open = candidates.filter((lead) => !touched.has(lead.id));
+  if (!open.length) return 0;
+  const dates = open.map((lead) => lead.created_at as string).sort();
+  let calls: CallrailSourcedCall[];
+  try {
+    calls = await listInboundCallSources(
+      dayAround(dates[0], -1),
+      dayAround(dates[dates.length - 1], 1),
+      open.length === 1 ? leadPhone(open[0]) : undefined,
+    );
+  } catch {
+    return 0;
+  }
+  let filled = 0;
+  for (const lead of open) {
+    const call = callrailCallFor(lead, calls);
+    if (call) {
+      const { error } = await supabase.from("leads").update({ callrail_call_id: call.id }).eq("id", lead.id).is("callrail_call_id", null);
+      if (!error) lead.callrail_call_id = call.id;
+      const option = resolveCallrailSource(call.source);
+      if (!option) continue;
+      if (await saveIfBlank(supabase, lead, { source: option.source, type: option.type, category: option.category })) filled += 1;
+      continue;
+    }
+    const patch = patchFromKnown("Call", lead);
+    if (!patch || !(await saveIfBlank(supabase, lead, patch))) continue;
+    await supabase.from("lead_events").insert({
+      lead_id: lead.id,
+      event_type: DIRECT_CALL_EVENT,
+      actor: "intake-manager",
+      payload: { lead_source: patch.source, source_type: patch.type, source_category: patch.category },
+    });
+    filled += 1;
+  }
+  return filled;
+}
+
 /** Fill a blank lead source from the Slack post or the Quo transcript, and set the matching bucket. */
 export async function fillLeadSources(supabase: SupabaseClient, leads: SourceLead[]): Promise<number> {
+  const held = leads.filter((lead) => holdsDirectCall(lead) && recentOpenPhoneLead(lead));
+  const reopened: SourceLead[] = [];
+  if (held.length) {
+    const events = (await sourceEvents(supabase, held.map((lead) => lead.id))) ?? [];
+    for (const lead of held) {
+      const mine = events.filter((event) => event.lead_id === lead.id);
+      const defaulted = mine.findLast((event) => event.event_type === DIRECT_CALL_EVENT);
+      if (!defaulted) continue;
+      const staffSaved = mine.some(
+        (event) => event.event_type !== DIRECT_CALL_EVENT && event.created_at >= defaulted.created_at &&
+          (event.event_type === "lead_details" || staffSourceEvent(event)),
+      );
+      if (staffSaved) continue;
+      provisional.add(lead);
+      lead.lead_source = null;
+      lead.source_type = null;
+      lead.source_category = null;
+      reopened.push(lead);
+    }
+  }
+  try {
+    return await fillSources(supabase, leads);
+  } finally {
+    for (const lead of reopened) {
+      provisional.delete(lead);
+      if (lead.lead_source) continue;
+      lead.lead_source = "Call";
+      lead.source_type = "Marketing";
+      lead.source_category = "Direct";
+    }
+  }
+}
+
+async function fillSources(supabase: SupabaseClient, leads: SourceLead[]): Promise<number> {
   const needText: SourceLead[] = [];
   let filled = 0;
   for (const lead of leads) {
@@ -113,7 +319,9 @@ export async function fillLeadSources(supabase: SupabaseClient, leads: SourceLea
     }
     if (!lead.lead_source?.trim()) needText.push(lead);
   }
-  const lookup = needText.slice(0, 80);
+  const lookup = [...needText.filter((lead) => !provisional.has(lead)), ...needText.filter((lead) => provisional.has(lead))].slice(0, 80);
+  let checked: SourceLead[] = [];
+  let truncated = false;
   if (lookup.length) {
     const ids = lookup.map((lead) => lead.id);
     const first = await supabase
@@ -122,16 +330,17 @@ export async function fillLeadSources(supabase: SupabaseClient, leads: SourceLea
       .in("lead_id", ids)
       .order("occurred_at", { ascending: false })
       .limit(400);
-    const touches = first.error
-      ? (
-          await supabase
-            .from("intake_interactions")
-            .select("lead_id, content")
-            .in("lead_id", ids)
-            .order("occurred_at", { ascending: false })
-            .limit(400)
-        ).data
-      : first.data;
+    const found = first.error
+      ? await supabase
+          .from("intake_interactions")
+          .select("lead_id, content")
+          .in("lead_id", ids)
+          .order("occurred_at", { ascending: false })
+          .limit(400)
+      : first;
+    const touches = found.data;
+    if (!found.error) checked = lookup;
+    truncated = (touches?.length ?? 0) >= 400;
     const textByLead = new Map<string, string[]>();
     for (const touch of (touches ?? []) as { lead_id: string | null; content?: string | null; transcript?: string | null }[]) {
       if (!touch.lead_id) continue;
@@ -183,13 +392,14 @@ export async function fillLeadSources(supabase: SupabaseClient, leads: SourceLea
       },
     );
   }
+  filled += await fillDirectCalls(supabase, checked.filter((lead) => !provisional.has(lead)), truncated);
   return filled;
 }
 
 /** Look through recent leads that still have no source, or a source with no type/category. */
 export async function fillOutstandingLeadSources(supabase: SupabaseClient): Promise<number> {
-  const columns = "id, lead_source, source_type, source_category, summary, case_detail, source_note, lead_date, created_at, callrail_call_id";
-  const [{ data: blank }, { data: messy }, { data: typeless }, { data: uncategorized }, { data: callrail }] = await Promise.all([
+  const columns = "id, lead_source, source_type, source_category, source_channel, arrival, phone, phone_e164, lead_status, caller_class, summary, case_detail, source_note, lead_date, created_at, callrail_call_id";
+  const [{ data: blank }, { data: messy }, { data: typeless }, { data: uncategorized }, { data: callrail }, { data: direct }] = await Promise.all([
     supabase.from("leads").select(columns).eq("test", false).is("lead_source", null).order("lead_date", { ascending: false, nullsFirst: false }).limit(80),
     supabase.from("leads").select(columns).eq("test", false).ilike("lead_source", "%/%").limit(40),
     supabase
@@ -216,6 +426,16 @@ export async function fillOutstandingLeadSources(supabase: SupabaseClient): Prom
       .or("callrail_call_id.not.is.null,case_detail.ilike.%callrail.com%")
       .order("lead_date", { ascending: false, nullsFirst: false })
       .limit(60),
+    supabase
+      .from("leads")
+      .select(columns)
+      .eq("test", false)
+      .eq("lead_source", "Call")
+      .eq("source_category", "Direct")
+      .not("lead_status", "in", "(Signed,Promoted,Lost,Referred)")
+      .gte("created_at", new Date(Date.now() - DIRECT_CALL_WINDOW_MS).toISOString())
+      .order("created_at", { ascending: false })
+      .limit(40),
   ]);
   const seen = new Set<string>();
   const leads = [
@@ -224,6 +444,7 @@ export async function fillOutstandingLeadSources(supabase: SupabaseClient): Prom
     ...((typeless ?? []) as SourceLead[]),
     ...((uncategorized ?? []) as SourceLead[]),
     ...((callrail ?? []) as SourceLead[]),
+    ...((direct ?? []) as SourceLead[]),
   ].filter((lead) => {
     if (seen.has(lead.id)) return false;
     seen.add(lead.id);

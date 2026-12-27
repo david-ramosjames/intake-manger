@@ -58,7 +58,7 @@ export function isCloseSuggestion(value: string | null | undefined): value is Cl
 /** A chosen case type means this person is a lead. TBD still needs a decision. */
 export function caseTypeIsLead(value: string | null | undefined): boolean {
   const official = officialCaseType(value);
-  return Boolean(official && official !== "TBD" && official !== "Unknown / No Response");
+  return Boolean(official && official !== "TBD" && official !== "Unknown" && official !== "Unknown / No Response");
 }
 
 /** Qualified, a real case type, or a contract already out means "not a lead" no longer applies. */

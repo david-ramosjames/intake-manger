@@ -49,10 +49,12 @@ function capturedLeadName(parsedName: string | null, summary: string | null, tex
 }
 
 function capturedCaseType(parsedType: string | null, summary: string | null, text: string): string | null {
-  const official = officialCaseType(parsedType);
+  const parsedOfficial = officialCaseType(parsedType);
+  const official = parsedOfficial === "Unknown" ? null : parsedOfficial;
   const inferred = inferredCaseType(summary, text);
   if (official && official !== "Unknown / No Response" && official !== "Other Injury" && official !== "TBD") return official;
   if (inferred && inferred !== "TBD") return inferred;
+  if (parsedOfficial === "Unknown") return null;
   return official ?? parsedType;
 }
 

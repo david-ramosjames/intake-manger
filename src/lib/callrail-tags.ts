@@ -71,6 +71,9 @@ export type TagLead = {
   lead_status?: string | null;
   close_reason?: string | null;
   caller_class?: string | null;
+  close_suggestion?: string | null;
+  arrival?: string | null;
+  priority?: boolean | null;
   case_type?: string | null;
   decline_reason?: string | null;
   callrail_tags?: string[] | null;
@@ -82,7 +85,7 @@ export type TagLead = {
 };
 
 const LEAD_COLUMNS =
-  "id, phone, phone_e164, email, callrail_call_id, qualified, desired_case, desired_source, signed_case, lead_status, close_reason, caller_class, case_type, decline_reason, callrail_tags, agreement_status, agreement_sent_at, lead_date, created_at, updated_at";
+  "id, phone, phone_e164, email, callrail_call_id, qualified, desired_case, desired_source, signed_case, lead_status, close_reason, caller_class, close_suggestion, arrival, priority, case_type, decline_reason, callrail_tags, agreement_status, agreement_sent_at, lead_date, created_at, updated_at";
 
 /** Leads and CallRail interactions before 12/15/2026 are locked for automated tagging. */
 export function callrailSyncEligibleDay(value: string | null | undefined): boolean {
@@ -179,6 +182,108 @@ export function isExistingClientLead(lead: TagLead): boolean {
   if (lead.signed_case) return true;
   const status = String(lead.lead_status ?? "");
   return status === "Signed" || status === "Promoted";
+}
+
+/** A classified non-lead keeps its own CallRail reason on later calls. Return-call and existing-client classes stay on their own paths. */
+function classifiedNonLead(lead: TagLead): boolean {
+  if (isExistingClientLead(lead)) return false;
+  if (lead.caller_class === "return_call" || lead.caller_class === "existing_client") return false;
+  if (lead.close_reason === "not_a_lead") return true;
+  return EXCLUDED_CALLER_CLASSES.includes(lead.caller_class as ExcludedCallerClass);
+}
+
+/** A newer intake lead keeps its own call. A classified non-lead does not count as that intake. */
+function newerIntakeOwnsCall(leads: readonly TagLead[], call: TimedCall, started: number): boolean {
+  return leads.some((lead) => {
+    if (classifiedNonLead(lead) || isExistingClientLead(lead) || suggestedNonLead(lead)) return false;
+    if (canonicalCallrailId(lead.callrail_call_id) === call.id) return true;
+    const created = new Date(String(lead.created_at ?? "")).getTime();
+    if (!Number.isFinite(created)) return false;
+    return started >= created - ORIGINAL_CALL_LOOKBACK_MS && started - created <= RETURN_CALL_WINDOW_MS;
+  });
+}
+
+/** An untouched lead Quo Router suggested closing as not a lead. Any staff decision takes it out. */
+function suggestedNonLead(lead: TagLead): boolean {
+  if (lead.close_suggestion !== "not_a_lead" || lead.caller_class) return false;
+  if (lead.lead_status !== "New" || lead.arrival === "manual" || lead.priority) return false;
+  if (isExistingClientLead(lead) || lead.agreement_sent_at) return false;
+  return tagsForLead(lead).length === 0;
+}
+
+const CALL_CLASSES = new Set<string>(["insurance", "vendor", "spam", "employment", "other_law_office", "wrong_number"]);
+
+type ClassifiedCall = { phone: string; at: number; exact: boolean; callerClass: ExcludedCallerClass };
+
+/** Non-lead classes Quo Router saved on each inbound call. */
+async function loadClassifiedCalls(supabase: SupabaseClient, calls: readonly TimedCall[]): Promise<ClassifiedCall[]> {
+  const times = calls.map((call) => Date.parse(call.startedAt)).filter(Number.isFinite);
+  if (!times.length) return [];
+  const since = new Date(Math.min(...times) - 60 * 60_000).toISOString();
+  const found: ClassifiedCall[] = [];
+  for (let offset = 0; offset < 5000; offset += 1000) {
+    const { data, error } = await supabase
+      .from("intake_interactions")
+      .select("phone_e164, occurred_at, data")
+      .in("type", ["call", "sona_call"])
+      .eq("direction", "inbound")
+      .gte("occurred_at", since)
+      .not("data->>caller_class", "is", null)
+      .order("occurred_at", { ascending: true })
+      .range(offset, offset + 999);
+    if (error) throw new Error(error.message);
+    const rows = (data ?? []) as { phone_e164: string | null; occurred_at: string; data: Record<string, unknown> | null }[];
+    for (const row of rows) {
+      const callerClass = String(row.data?.caller_class ?? "");
+      if (!row.phone_e164 || !CALL_CLASSES.has(callerClass)) continue;
+      const started = Date.parse(String(row.data?.started_at ?? ""));
+      const seconds = Number(row.data?.duration_seconds ?? 0) || 0;
+      const exact = Number.isFinite(started);
+      const at = exact ? started : Date.parse(row.occurred_at) - seconds * 1000;
+      if (Number.isFinite(at)) found.push({ phone: row.phone_e164, at, exact, callerClass: callerClass as ExcludedCallerClass });
+    }
+    if (rows.length < 1000) break;
+  }
+  return found;
+}
+
+/** The class of the Quo call that is this same CallRail call. */
+export function classForCall(call: TimedCall, phoneE164: string, calls: readonly TimedCall[], classified: readonly ClassifiedCall[]): ExcludedCallerClass | null {
+  const started = Date.parse(call.startedAt);
+  const siblings = calls.filter((other) => phoneKey(other.phone) === phoneE164).map((other) => Date.parse(other.startedAt));
+  let best: ClassifiedCall | null = null;
+  for (const item of classified) {
+    if (item.phone !== phoneE164) continue;
+    const gap = item.at - started;
+    const fits = item.exact ? Math.abs(gap) <= 5 * 60_000 : gap >= -5 * 60_000 && gap <= 15 * 60_000;
+    if (!fits) continue;
+    // A redial a few minutes later must not borrow this call's class.
+    if (siblings.some((other) => Math.abs(item.at - other) < Math.abs(gap))) continue;
+    if (!best || Math.abs(gap) < Math.abs(best.at - started)) best = item;
+  }
+  return best?.callerClass ?? null;
+}
+
+/** Staff's own non-lead choice wins over the class Quo Router gave this call. */
+async function tagsForNonLeadCall(supabase: SupabaseClient, lead: TagLead, ownClass: ExcludedCallerClass | null): Promise<string[]> {
+  if (!ownClass) return tagsForLead(lead);
+  if (!classifiedNonLead(lead) || lead.caller_class === ownClass) return classTags(ownClass);
+  const { data, error } = await supabase
+    .from("lead_events")
+    .select("actor, payload")
+    .eq("lead_id", lead.id)
+    .eq("event_type", "not_a_lead")
+    .like("actor", "%@%")
+    .order("created_at", { ascending: false })
+    .limit(1);
+  if (error) throw new Error(error.message);
+  const chosen = (data?.[0]?.payload as { caller_class?: string } | null)?.caller_class;
+  if (chosen && chosen === lead.caller_class) return tagsForLead(lead);
+  return classTags(ownClass);
+}
+
+function classTags(callerClass: ExcludedCallerClass): string[] {
+  return [QUALIFIED_NO, NON_LEAD_TAG[callerClass]];
 }
 
 /** Qualified Yes is thumbs up. Qualified No is thumbs down. */
@@ -498,6 +603,7 @@ async function syncLeadCalls(
   limit: number,
   catalog: Map<string, string>,
   recentCalls: readonly TimedCall[],
+  classified: readonly ClassifiedCall[] = [],
 ): Promise<{ checked: number; written: number; failed: number }> {
   let checked = 0;
   let written = 0;
@@ -526,7 +632,15 @@ async function syncLeadCalls(
         const targetId = original?.id ?? linkedId;
         if (original) await linkOriginalCall(supabase, lead, original.id);
         // Lead qualification tags stay on the intake call. A hangup or callback is a return.
-        const tags = returning ? returnCallTags() : tagsForLead(lead);
+        const ownClass = !returning && original && (classifiedNonLead(lead) || suggestedNonLead(lead))
+          ? classForCall(original, phoneKey(original.phone), recentCalls, classified)
+          : null;
+        if (!returning && !ownClass && suggestedNonLead(lead)) {
+          // Keep a class written while this call was still in the recent list.
+          const prior = await loadSync(supabase, targetId);
+          if (prior?.kind === "lead" && (prior.tags ?? []).some((tag) => Object.values(NON_LEAD_TAG).includes(tag))) continue;
+        }
+        const tags = returning ? returnCallTags() : await tagsForNonLeadCall(supabase, lead, ownClass);
         const qualification = returning ? "not_a_lead" : qualificationForTags(tags);
         if (
           await writeInteraction(
@@ -536,7 +650,7 @@ async function syncLeadCalls(
             tags,
             returning ? "return" : "lead",
             qualification,
-            returning ? null : lead,
+            returning || ownClass ? null : lead,
             original?.startedAt ?? lead.created_at,
             catalog,
             returning ? { allowQualDowngrade: true } : {},
@@ -546,7 +660,12 @@ async function syncLeadCalls(
         }
         if (!returning && linkedId !== targetId && callrailInteractionKind(linkedId) === "call") {
           const linked = recentCalls.find((call) => call.id === linkedId);
-          const followUp = isExistingClientLead(lead) ? existingClientTags() : returnCallTags();
+          const followClass = linked && (classifiedNonLead(lead) || suggestedNonLead(lead))
+            ? classForCall(linked, phoneKey(linked.phone), recentCalls, classified)
+            : null;
+          const followUp = isExistingClientLead(lead)
+            ? existingClientTags()
+            : followClass || classifiedNonLead(lead) ? await tagsForNonLeadCall(supabase, lead, followClass) : returnCallTags();
           if (
             await writeInteraction(
               supabase,
@@ -579,6 +698,7 @@ async function syncReturnCalls(
   limit: number,
   catalog: Map<string, string>,
   calls: readonly TimedCall[],
+  classified: readonly ClassifiedCall[] = [],
 ): Promise<{ checked: number; written: number; failed: number }> {
   let checked = 0;
   let written = 0;
@@ -597,7 +717,20 @@ async function syncReturnCalls(
       .limit(20);
     if (error) throw new Error(error.message);
     const leads = (data ?? []) as TagLead[];
-    if (!leads.length) continue;
+    const ownClass = classForCall(call, phoneE164, calls, classified);
+    if (!leads.length) {
+      if (!ownClass) continue;
+      checked += 1;
+      try {
+        if (await writeInteraction(supabase, call.id, null, classTags(ownClass), "return", "not_a_lead", null, call.startedAt, catalog, { allowQualDowngrade: true })) {
+          written += 1;
+        }
+      } catch (err) {
+        failed += 1;
+        console.error("CallRail non-lead tags were not updated", call.id, err instanceof Error ? err.message : err);
+      }
+      continue;
+    }
     const started = new Date(call.startedAt).getTime();
     if (!Number.isFinite(started)) continue;
     const first = leads[0];
@@ -641,6 +774,38 @@ async function syncReturnCalls(
               catalog,
               { allowQualDowngrade: true },
             )
+          ) {
+            written += 1;
+          }
+          continue;
+        }
+      }
+      // A provider, insurer, vendor, or other classified non-lead can call again
+      // months later. That new call still gets Qualified NO and the lead's NL reason.
+      // The old lead date does not lock a call that is itself on or after the sync start.
+      const nonLead = [...leads].reverse().find((lead) => classifiedNonLead(lead)) ?? null;
+      const suggested = ownClass ? [...leads].reverse().find((lead) => suggestedNonLead(lead)) ?? null : null;
+      const parked = nonLead ?? suggested;
+      if (parked && !newerIntakeOwnsCall(leads, call, started)) {
+        const nonLeadAt = new Date(String(parked.created_at ?? "")).getTime();
+        if (!Number.isFinite(nonLeadAt) || started >= nonLeadAt - ORIGINAL_CALL_LOOKBACK_MS) {
+          const tags = await tagsForNonLeadCall(supabase, parked, ownClass);
+          const ownOriginal = isOriginalCallOf(parked, call, calls, phoneE164) && leadSyncEligible(parked);
+          if (ownOriginal && !parked.callrail_call_id) await linkOriginalCall(supabase, parked, call.id);
+          if (
+            tags.length &&
+            (await writeInteraction(
+              supabase,
+              call.id,
+              parked.id,
+              tags,
+              ownOriginal ? "lead" : "return",
+              qualificationForTags(tags),
+              null,
+              call.startedAt,
+              catalog,
+              { allowQualDowngrade: true },
+            ))
           ) {
             written += 1;
           }
@@ -1000,9 +1165,15 @@ export async function syncCallrailTagsNightly(
     } catch (err) {
       console.error("CallRail return-call list failed", err instanceof Error ? err.message : err);
     }
-    const leads = await syncLeadCalls(supabase, leadLimit, catalog, recentCalls ?? []);
+    let classified: ClassifiedCall[] = [];
+    try {
+      classified = await loadClassifiedCalls(supabase, recentCalls ?? []);
+    } catch (err) {
+      console.error("CallRail call classes failed to load", err instanceof Error ? err.message : err);
+    }
+    const leads = await syncLeadCalls(supabase, leadLimit, catalog, recentCalls ?? [], classified);
     const returns = recentCalls
-      ? await syncReturnCalls(supabase, extraLimit, catalog, recentCalls)
+      ? await syncReturnCalls(supabase, extraLimit, catalog, recentCalls, classified)
       : { checked: 0, written: 0, failed: 1 };
     const recentForms = await syncFormSubmissions(supabase, extraLimit, catalog, formLookbackDays);
     const unlinked = await syncUnlinkedFormLeads(supabase, options.force ? 20 : 10, catalog);

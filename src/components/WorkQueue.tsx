@@ -228,7 +228,7 @@ function typeLabel(row: Pick<QueueRow, "accident" | "caseType" | "callerClass">)
     const official = officialCaseType(text);
     if (official && official !== "Unknown / No Response") return official;
   }
-  return "TBD";
+  return "Not set";
 }
 
 function gradeLabel(row: QueueRow): string {
@@ -726,7 +726,7 @@ function HeadSort({
   const values = useMemo(() => {
     const present = rows.map((row) => columnValue(row, column)).filter((value) => value && value !== "—");
     return column === "type"
-      ? [...PI_CASE_TYPES, ...present.filter((value) => !PI_CASE_TYPES.includes(value as (typeof PI_CASE_TYPES)[number]))]
+      ? [...new Set([...PI_CASE_TYPES, ...present])]
       : [...new Set(present)].sort();
   }, [rows, column]);
   const recent = column === "last" || column === "consult";
@@ -989,17 +989,18 @@ const TYPE_SHADE: Record<string, string> = {
   "Other Injury": "bg-orange-50 text-orange-900",
   "Dog Bite": "bg-yellow-50 text-yellow-900",
   TBD: "bg-stone-50 text-stone-600",
+  "Not set": "bg-stone-50 text-stone-600",
   Unknown: "bg-stone-50 text-stone-600",
 };
 
 function TypeValue({ value }: { value: string }) {
   if (!value) return null;
   const shade = TYPE_SHADE[value] ?? "bg-stone-50 text-stone-700";
-  if (value === "TBD") {
+  if (value === "TBD" || value === "Not set") {
     return (
       <span className={`inline-flex items-center gap-1 rounded px-1 py-0.5 ${shade}`} title="Not classified yet">
         <TbdMark />
-        TBD
+        {value}
       </span>
     );
   }
@@ -1210,7 +1211,7 @@ function contactNameFromRow(row: { leadName: string; title: string }): string {
 
 function shownCaseType(value: string): string {
   const official = officialCaseType(value);
-  if (!official || official === "Unknown / No Response") return value.trim() ? "TBD" : "";
+  if (!official || official === "Unknown / No Response") return "";
   return official;
 }
 

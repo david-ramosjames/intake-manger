@@ -679,7 +679,7 @@ export async function saveLeadDetails(formData: FormData) {
     patch.intake_by = intakeWrite;
   }
   const officialType = officialCaseType(caseType);
-  patch.case_type = officialType && officialType !== "Unknown / No Response" ? officialType : caseType ? "TBD" : null;
+  patch.case_type = officialType && officialType !== "Unknown / No Response" ? officialType : null;
   if (officialType === "Non-PI Legal Matter") {
     patch.caller_class = "non_pi";
     // Do not revive a decline suggestion after staff already closed or referred the lead.

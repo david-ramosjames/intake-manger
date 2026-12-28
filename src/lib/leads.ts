@@ -318,8 +318,6 @@ export function leadSourceFromText(text: string | null | undefined): { source: s
 }
 
 export const PI_CASE_TYPES = [
-  "TBD",
-  "Unknown",
   "Auto Accident",
   "Commercial / 18 Wheeler",
   "Dog Bite",
@@ -329,10 +327,15 @@ export const PI_CASE_TYPES = [
   "Sexual Assault / Child Abuse",
   "Work Injury",
   "Wrongful Death",
+  "Unknown",
   "Non-PI Legal Matter",
 ] as const;
 
-const CASE_TYPE_ALIASES: Record<string, (typeof PI_CASE_TYPES)[number]> = {
+/** Retired case types still stored on older leads. */
+type LegacyCaseType = "TBD" | "Unknown / No Response";
+
+const CASE_TYPE_ALIASES: Record<string, (typeof PI_CASE_TYPES)[number] | "TBD"> = {
+  tbd: "TBD",
   "dog bite": "Dog Bite",
   "auto accident": "Auto Accident",
   "car accident": "Auto Accident",
@@ -681,12 +684,12 @@ function narrativeCaseType(text: string | null | undefined): string | null {
   if (/\b(?:child abuse|sexual assault|molest)\b/i.test(body)) return "Sexual Assault / Child Abuse";
   if (/\bdog bite|bitten by (?:a |the )?(?:\w+ )?dog|attacked by (?:a |the )?(?:\w+ )?dogs?\b|mordedura de perro\b/i.test(body)) return "Dog Bite";
   if (/\bwrongful death\b/i.test(body)) return "Wrongful Death";
-  if (/\b(?:medical malpractice|med\s*mal|surgical error)\b/i.test(body)) return "TBD";
-  if (/\bworkers?'?\s*comp(?:ensation)?\b/i.test(body)) return "TBD";
+  if (/\b(?:medical malpractice|med\s*mal|surgical error)\b/i.test(body)) return null;
+  if (/\bworkers?'?\s*comp(?:ensation)?\b/i.test(body)) return null;
   if (/\b(?:work(?:place)? (?:accident|injury)|injured at work|at work|on the job|accidente en el trabajo|accidente laboral)\b/i.test(body)) return "Work Injury";
   if (/\b(?:18-?\s*wheeler|tractor-?trailer|commercial truck|truck accident)\b/i.test(body)) return "Commercial / 18 Wheeler";
   if (/\b(?:pedestrian|bicycle|scooter)\b/i.test(body)) return "Pedestrian / Bicycle / Scooter";
-  if (/\b(?:no injuries|property damage only)\b/i.test(body)) return "TBD";
+  if (/\b(?:no injuries|property damage only)\b/i.test(body)) return null;
   if (/\b(?:car accident|auto accident|rear-?ended|motorcycle|other driver|hit and run|accidente automovilistico|accidente de (?:auto|carro|motocicleta))\b/i.test(body)) return "Auto Accident";
   if (premisesNarrative(body)) return "Premises Liability";
   if (/\b(?:immigration|inmigracion|divorce|divorcio|child support|child custody|custody and visitation|custody-related|criminal (?:defense|attorney|lawyer|law|case|matter|charges?)|family law|family (?:attorney|lawyer)|employment (?:attorney|lawyer|law|discrimination|matter)|wrongful termination|bankruptcy|eviction|probate|tenant'?s? rights|real estate)\b/i.test(body)) return "Non-PI Legal Matter";
@@ -699,7 +702,7 @@ export function isPiCaseType(value: string | null | undefined): boolean {
   return Boolean(official && !OUTSIDE_CASE_TYPES.has(official));
 }
 
-export function officialCaseType(value: string | null | undefined): (typeof PI_CASE_TYPES)[number] | "Unknown / No Response" | null {
+export function officialCaseType(value: string | null | undefined): (typeof PI_CASE_TYPES)[number] | LegacyCaseType | null {
   if (/^(?:t:\s*)?unknown$/i.test(cleanFact(value ?? ""))) return "Unknown";
   const raw = usableFact(value);
   if (!raw) return null;
@@ -710,9 +713,9 @@ export function officialCaseType(value: string | null | undefined): (typeof PI_C
   return CASE_TYPE_ALIASES[key] ?? PI_CASE_TYPES.find((item) => item.toLowerCase() === key) ?? null;
 }
 
-/** Case types for a dropdown. Only the standard list. */
-export function caseTypeChoices(_current?: string | null): string[] {
-  return [...PI_CASE_TYPES];
+/** Case types for a dropdown. An older lead saved as TBD keeps that choice. */
+export function caseTypeChoices(current?: string | null): string[] {
+  return officialCaseType(current) === "TBD" ? [...PI_CASE_TYPES, "TBD"] : [...PI_CASE_TYPES];
 }
 
 export function canonicalCaseType(value: string | null | undefined): string | null {

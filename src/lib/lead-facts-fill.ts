@@ -53,7 +53,7 @@ export async function fillLeadFacts(supabase: SupabaseClient, leads: FactLead[])
     }
     const stored = officialCaseType(lead.case_type);
     const inferred = inferredCaseType(lead.summary, lead.case_detail);
-    if (!modelTyped.has(lead.id) && inferred && inferred !== "Other Injury" && inferred !== "TBD" && (!stored || stored === "Other Injury" || stored === "TBD")) {
+    if (!modelTyped.has(lead.id) && inferred && inferred !== "Other Injury" && (!stored || stored === "Other Injury" || stored === "TBD")) {
       patch.case_type = inferred;
     }
     if (!patch.lead_name && !patch.case_type) continue;

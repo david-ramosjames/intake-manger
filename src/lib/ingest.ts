@@ -50,11 +50,12 @@ function capturedLeadName(parsedName: string | null, summary: string | null, tex
 
 function capturedCaseType(parsedType: string | null, summary: string | null, text: string): string | null {
   const parsedOfficial = officialCaseType(parsedType);
-  const official = parsedOfficial === "Unknown" ? null : parsedOfficial;
+  const unset = parsedOfficial === "Unknown" || parsedOfficial === "TBD";
+  const official = unset ? null : parsedOfficial;
   const inferred = inferredCaseType(summary, text);
-  if (official && official !== "Unknown / No Response" && official !== "Other Injury" && official !== "TBD") return official;
-  if (inferred && inferred !== "TBD") return inferred;
-  if (parsedOfficial === "Unknown") return null;
+  if (official && official !== "Unknown / No Response" && official !== "Other Injury") return official;
+  if (inferred) return inferred;
+  if (unset) return null;
   return official ?? parsedType;
 }
 
@@ -191,7 +192,6 @@ export async function captureSlackMessage(supabase: SupabaseClient, event: Slack
       else if (
         incomingType &&
         incomingType !== "Other Injury" &&
-        incomingType !== "TBD" &&
         (storedType === "Other Injury" || storedType === "TBD")
       ) {
         patch.case_type = incomingType;

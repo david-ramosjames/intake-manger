@@ -135,7 +135,7 @@ export function parseSlackLead(text: string): ParsedSlackLead {
 function storedAccident(accident: string | null): string | null {
   if (!accident || /^(other|otro|otra)$/i.test(accident.trim())) return null;
   const official = officialCaseType(accident);
-  if (official && official !== "Unknown / No Response" && official !== "Unknown") return official;
+  if (official && official !== "Unknown / No Response" && official !== "Unknown" && official !== "TBD") return official;
   return accident;
 }
 

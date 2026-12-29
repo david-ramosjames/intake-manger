@@ -246,7 +246,7 @@ export async function enrollFollowUp(
     .eq("queue", "call")
     .eq("sequence", sequence)
     .eq("status", "skipped")
-    .or("outcome_note.is.null,outcome_note.neq.auto_closed")
+    .or("outcome_note.is.null,outcome_note.not.in.(auto_closed,staff_call_ahead)")
     .in("position", rows.map((row) => row.position));
   // Prefer existing pending rows (including a just-rehomed staff reminder) over cadence defaults.
   const { error: insertError } = await supabase.from("lead_jobs").upsert(rows, {
@@ -260,6 +260,45 @@ export async function enrollFollowUp(
 export function nextFreePosition(used: number[]): number {
   const max = used.reduce((highest, position) => (Number.isFinite(position) && position > highest ? position : highest), 0);
   return max + 1;
+}
+
+/** A staff-set call replaces sequence steps due before that time. Later steps stay. */
+export const STAFF_CALL_AHEAD = "staff_call_ahead";
+
+/**
+ * Drop other pending calls due at or before the time staff just set.
+ * Later sequence steps keep their own times.
+ */
+export async function clearCallsBefore(
+  supabase: SupabaseClient,
+  leadId: string,
+  anchorId: string,
+  dueIso: string,
+): Promise<void> {
+  const dueMs = new Date(dueIso).getTime();
+  if (!anchorId || !Number.isFinite(dueMs)) return;
+  const { data, error } = await supabase
+    .from("lead_jobs")
+    .select("id, due_at")
+    .eq("lead_id", leadId)
+    .eq("queue", "call")
+    .eq("status", "pending")
+    .neq("id", anchorId);
+  if (error) throw new Error(error.message);
+  const ids = (data ?? [])
+    .filter((row) => row.id && row.due_at && new Date(String(row.due_at)).getTime() <= dueMs)
+    .map((row) => String(row.id));
+  if (!ids.length) return;
+  const { error: skipError } = await supabase
+    .from("lead_jobs")
+    .update({
+      status: "skipped",
+      outcome_note: STAFF_CALL_AHEAD,
+      detail: "Cleared. A call was set for this time or later.",
+    })
+    .in("id", ids)
+    .eq("status", "pending");
+  if (skipError) throw new Error(skipError.message);
 }
 
 /**
@@ -434,7 +473,7 @@ function staffDueMs(payload: { queue?: string; due_at?: string; due?: string } |
   return Number.isFinite(parsed) ? parsed : null;
 }
 
-/** The call time staff last saved. Later cadence steps shift around this, they do not replace it. */
+/** The call time staff last saved. Later sequence steps stay; steps before this time are cleared. */
 export async function latestStaffCallDue(supabase: SupabaseClient, leadId: string): Promise<number | null> {
   const { data, error } = await supabase
     .from("lead_events")
@@ -488,43 +527,19 @@ export async function pullForwardStaleCallJobs(
       const hoursMap = await loadWorkHours(supabase);
       const anchorHours = isCallSequence(next.sequence) ? hoursMap[next.sequence] : DEFAULT_WORK_HOURS;
       const anchorDue = new Date(staffDue).toISOString();
-      const anchorMs = new Date(anchorDue).getTime();
       const { data: leadMeta } = await supabase
         .from("leads")
-        .select("created_at, priority, owner_name")
+        .select("owner_name")
         .eq("id", leadId)
         .maybeSingle();
-      const contactAt = leadMeta?.created_at ? new Date(leadMeta.created_at) : null;
-      const delta = anchorMs - nextDue;
-      let previousMs = anchorMs;
-      const retag = (dueAt: string, hours: WorkHours) => {
-        const assigned = callerForCallbackDue(dueAt, hours, weekdayCaller(leadMeta?.owner_name));
-        return assigned ? { due_at: dueAt, assigned_name: assigned, detail: `Tag ${assigned}.` } : { due_at: dueAt };
-      };
+      const assigned = callerForCallbackDue(anchorDue, anchorHours, weekdayCaller(leadMeta?.owner_name));
       const { error: anchorError } = await supabase
         .from("lead_jobs")
-        .update(retag(anchorDue, anchorHours))
+        .update(assigned ? { due_at: anchorDue, assigned_name: assigned, detail: `Tag ${assigned}.` } : { due_at: anchorDue })
         .eq("id", next.id)
         .eq("status", "pending");
       if (anchorError) throw new Error(anchorError.message);
-      for (const job of jobs.slice(1)) {
-        const moved = new Date(String(job.due_at)).getTime() + delta;
-        if (!Number.isFinite(moved)) continue;
-        const hours = isCallSequence(job.sequence) ? hoursMap[job.sequence] : DEFAULT_WORK_HOURS;
-        const dueAt = openCallAfter(new Date(moved).toISOString(), previousMs, hours, {
-          window: windowByStep.get(`${job.sequence}:${job.position}`) ?? "morning",
-          contactAt,
-          priority: Boolean(leadMeta?.priority) || job.sequence === "want_to_sign",
-          varyKey: `${leadId}:staff:${job.id}`,
-        });
-        previousMs = new Date(dueAt).getTime();
-        const { error: updateError } = await supabase
-          .from("lead_jobs")
-          .update(retag(dueAt, hours))
-          .eq("id", job.id)
-          .eq("status", "pending");
-        if (updateError) throw new Error(updateError.message);
-      }
+      await clearCallsBefore(supabase, leadId, next.id, anchorDue);
     }
     return false;
   }
@@ -656,10 +671,17 @@ export function describeFollowUp(
 ): { state: FollowUpState; nextCall: string | null; reason: string | null } {
   const failed = jobs.find((job) => job.status === "failed");
   const pending = jobs.filter((job) => job.status === "pending");
-  const nextCall = [...pending]
+  const pendingCalls = pending
     .filter((job) => job.queue === "call")
-    .sort((a, b) => a.due_at.localeCompare(b.due_at))[0];
-  const nextCallLabel = nextCall ? `${formatChicago(nextCall.due_at)} — ${nextCall.body}` : null;
+    .sort((a, b) => a.due_at.localeCompare(b.due_at));
+  const nextCall = pendingCalls[0];
+  const followingCall =
+    nextCall && new Date(nextCall.due_at).getTime() <= Date.now()
+      ? pendingCalls.find((job) => job.due_at > nextCall.due_at && new Date(job.due_at).getTime() > Date.now())
+      : undefined;
+  const nextCallLabel = nextCall
+    ? `${formatChicago(nextCall.due_at)} — ${nextCall.body}${followingCall ? ` · Next ${formatChicago(followingCall.due_at)}` : ""}`
+    : null;
 
   if (failed) {
     return {

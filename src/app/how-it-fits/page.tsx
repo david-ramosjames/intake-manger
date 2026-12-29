@@ -54,7 +54,7 @@ const ROWS: { capability: string; owner: string; here: string }[] = [
   {
     capability: "Human call queue",
     owner: "A person dials. The outbound caller is a separate service and is not placing these calls.",
-    here: "Contract follow-up and missed-call or form-fill sequences start on their own. Post-consultation starts when someone clicks Start follow-up sequence. Slack gets one tagged reminder at a time. A person can change the time and who is tagged before it posts.",
+    here: "Contract follow-up and missed-call or form-fill sequences start on their own. Post-consultation starts when someone clicks Start follow-up sequence. Slack gets one tagged reminder at a time. If that call is overdue, the lead also shows the next call still coming. A person can set a new time and who is tagged; calls due before that time are cleared, and later calls stay.",
   },
   {
     capability: "Intake tasks and accountability",

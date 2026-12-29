@@ -23,7 +23,7 @@ import { loadStaff, matchHandlerName, matchStaff } from "./identity";
 import { firmUserId } from "./staff";
 import { canonicalTextSequence, textSequenceLabel } from "./queue";
 import { consultedChoice, contractSent } from "./desired";
-import { enrollFollowUp, enrollMissingFollowUps, nextFreePosition, sequenceForLead, shiftFollowingCalls, stopFollowUp } from "./followup";
+import { clearCallsBefore, enrollFollowUp, enrollMissingFollowUps, nextFreePosition, sequenceForLead, stopFollowUp } from "./followup";
 import { CALL_SEQUENCES, clockToMinutes, delayMinutes, isCallSequence, isCallbackWindow, type CadenceDay, type CallSequenceId } from "./sequences";
 import { chicagoDay, chicagoLocalToIso } from "./time";
 import { isPiCaseType, isSourceType, nameIsUnavailable, officialCaseType, standardLeadEmail, type LeadKind } from "./leads";
@@ -40,6 +40,7 @@ import { createSupabaseServiceClient } from "./supabase/service";
 import { loadStoredPropertyDamageGuides } from "./property-damage-guides";
 import { sendQuoText } from "./quo";
 import { DEFAULT_REFERRAL_FROM, isReferralFromNumber, listQuoLines } from "./quo-settings";
+import { rematchSignFlowLead } from "./sign-flow";
 import { enrollSmsFollowUp, stopSmsFollowUp, updateSmsFollowUpContact } from "./sms-followup";
 import {
   DEFAULT_REFERRAL_SMS,
@@ -471,7 +472,7 @@ export async function setNextAction(formData: FormData) {
       }
       const { error: updateError } = await supabase.from("lead_jobs").update(patch).eq("id", openJob.id);
       if (updateError) throw new Error(updateError.message);
-      if (typeof openJob.due_at === "string") await shiftFollowingCalls(supabase, leadId, openJob.id, openJob.due_at, due);
+      await clearCallsBefore(supabase, leadId, openJob.id, due);
     } else {
       // The cadence steps are already finished. Add a new reminder instead of
       // reopening an old one that Slack already posted.
@@ -483,21 +484,26 @@ export async function setNextAction(formData: FormData) {
         .eq("sequence", jobSequence);
       if (takenError) throw new Error(takenError.message);
       const position = nextFreePosition((taken ?? []).map((row) => Number(row.position)));
-      const { error: insertError } = await supabase.from("lead_jobs").insert({
-        lead_id: leadId,
-        queue: "call",
-        sequence: jobSequence,
-        position,
-        due_at: due,
-        body,
-        status: "pending",
-        assigned_name: assigned,
-        mention,
-        detail,
-        outcome_note: null,
-        notified_at: null,
-      });
+      const { data: inserted, error: insertError } = await supabase
+        .from("lead_jobs")
+        .insert({
+          lead_id: leadId,
+          queue: "call",
+          sequence: jobSequence,
+          position,
+          due_at: due,
+          body,
+          status: "pending",
+          assigned_name: assigned,
+          mention,
+          detail,
+          outcome_note: null,
+          notified_at: null,
+        })
+        .select("id")
+        .single();
       if (insertError) throw new Error(insertError.message);
+      if (inserted?.id) await clearCallsBefore(supabase, leadId, inserted.id, due);
       await supabase
         .from("leads")
         .update({ follow_up: true, sequence: lead.sequence === "stop" ? null : lead.sequence })
@@ -704,6 +710,11 @@ export async function saveLeadDetails(formData: FormData) {
   }
   const { error } = await supabase.from("leads").update(reopenNonLead ? { ...patch, follow_up: true, sequence: null } : patch).eq("id", leadId);
   if (error) throw new Error(error.message);
+  // A contract can be signed before the lead has the email Sign Flow used.
+  await rematchSignFlowLead({
+    phone: (typeof patch.phone_e164 === "string" && patch.phone_e164) || before.phone_e164 || before.phone,
+    email: contactEmail,
+  }).catch(() => ({ ok: false }));
   if (reopenNonLead) {
     await supabase.from("lead_events").insert({
       lead_id: leadId,
@@ -1274,16 +1285,6 @@ export async function saveCallbackPlan(formData: FormData) {
   if (job.queue !== "call" || (job.status !== "pending" && job.status !== "failed")) {
     throw new Error("That reminder already went out.");
   }
-  const previousDue = typeof job.due_at === "string" ? job.due_at : "";
-  const { count: earlierCount, error: earlierError } = await supabase
-    .from("lead_jobs")
-    .select("id", { count: "exact", head: true })
-    .eq("lead_id", job.lead_id)
-    .eq("queue", "call")
-    .eq("status", "pending")
-    .neq("id", jobId)
-    .lt("due_at", previousDue);
-  if (earlierError) throw new Error(earlierError.message);
   const staff = await loadStaff(supabase);
   const person = assigned ? matchStaff(assigned, staff) : null;
   const { data: lead } = await supabase.from("leads").select("consultation_date").eq("id", job.lead_id).maybeSingle();
@@ -1300,7 +1301,7 @@ export async function saveCallbackPlan(formData: FormData) {
     })
     .eq("id", jobId);
   if (updateError) throw new Error(updateError.message);
-  if (!earlierCount && previousDue) await shiftFollowingCalls(supabase, job.lead_id, jobId, previousDue, nextDue);
+  await clearCallsBefore(supabase, job.lead_id, jobId, nextDue);
   await supabase.from("lead_events").insert({
     lead_id: job.lead_id,
     event_type: "callback_edited",

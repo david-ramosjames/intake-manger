@@ -374,7 +374,7 @@ export default async function PriorityPage() {
                               {row.nextAction
                                 .filter((line) => line.when !== "None")
                                 .map((line) => (
-                                  <p key={line.label} className="whitespace-nowrap text-slate-600">
+                                  <p key={`${line.label}:${line.at ?? line.when}`} className="whitespace-nowrap text-slate-600">
                                     <span className="text-slate-500">{line.label}</span> {line.when}
                                   </p>
                                 ))}

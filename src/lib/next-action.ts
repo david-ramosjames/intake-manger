@@ -17,6 +17,7 @@ export function nextActionLines(input: {
   callStart: string | null;
   callsMade: number;
   pendingCallAt: string | null;
+  followingCallAt?: string | null;
   callSteps: CallStep[];
   priority?: boolean;
   contactAt?: string | null;
@@ -47,6 +48,16 @@ export function nextActionLines(input: {
       : "None",
     at: callAt,
   });
+  const followingAt = input.followingCallAt ?? null;
+  if (
+    callAt &&
+    followingAt &&
+    followingAt !== callAt &&
+    new Date(callAt).getTime() <= Date.now() &&
+    new Date(followingAt).getTime() > Date.now()
+  ) {
+    lines.push({ label: "Next call", when: formatCallWhen(followingAt), at: followingAt });
+  }
   return lines;
 }
 

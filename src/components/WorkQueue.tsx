@@ -201,14 +201,14 @@ function ActionLines({ lines, layout = "stack" }: { lines: NextActionLine[]; lay
       {shown.map((line) => {
         if (layout === "row") {
           return (
-            <div key={line.label} className="flex justify-between gap-3">
+            <div key={`${line.label}:${line.at ?? line.when}`} className="flex justify-between gap-3">
               <dt className="text-slate-500">{line.label}</dt>
               <dd>{line.when}</dd>
             </div>
           );
         }
         return (
-          <p key={line.label} className="text-slate-600">
+          <p key={`${line.label}:${line.at ?? line.when}`} className="text-slate-600">
             <span className="text-slate-500">{line.label}</span> {line.when}
           </p>
         );
@@ -3100,6 +3100,7 @@ function ActivityThread({ touches, row, staff }: { touches: Touch[] | null; row:
 
 function NextCallDetails({ row, staff }: { row: QueueRow; staff: string[] }) {
   const call = row.nextAction.find((line) => line.label === "Call");
+  const following = row.nextAction.find((line) => line.label === "Next call" && line.at);
   const canSchedule = !row.lostReason && !row.signed && row.cycle !== "closed" && row.cycle !== "signed";
   return (
     <section>
@@ -3110,6 +3111,12 @@ function NextCallDetails({ row, staff }: { row: QueueRow; staff: string[] }) {
         {call?.when && call.when !== "None" ? call.when : "Not scheduled"}
         {row.callTag ? <span className="text-slate-500"> · {row.callTag}</span> : null}
       </p>
+      {following?.at ? (
+        <p className="mt-1 text-sm text-slate-700">
+          <span className="text-slate-500">Next call </span>
+          {following.when}
+        </p>
+      ) : null}
       {row.lostReason ? (
         <p className="mt-2 text-sm text-slate-600">Turn Lost lead off and Save to schedule Slack call reminders.</p>
       ) : (

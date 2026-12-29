@@ -597,6 +597,7 @@ export default async function LeadListPage({
   const callWaiting = new Set<string>();
   const contact = new Map<string, { calls: number; texts: number }>();
   const nextCall = new Map<string, { id: string; dueAt: string; tag: string | null; position: number }>();
+  const followingCall = new Map<string, string>();
   const nextText = new Map<string, { id: string; dueAt: string }>();
   const lastOutreach = new Map<string, string>();
   const outsideLinks = new Map<string, { quo: string | null; slack: string | null }>();
@@ -729,6 +730,13 @@ export default async function LeadListPage({
         nextCall.set(job.lead_id, { id: job.id, dueAt: job.due_at, tag: job.assigned_name, position });
       }
   }
+  for (const job of calls) {
+    if (job.queue !== "call" || !job.lead_id || !job.due_at) continue;
+    const current = nextCall.get(job.lead_id);
+    if (!current || job.due_at <= current.dueAt) continue;
+    const following = followingCall.get(job.lead_id);
+    if (!following || job.due_at < following) followingCall.set(job.lead_id, job.due_at);
+  }
 
 
 
@@ -752,6 +760,7 @@ export default async function LeadListPage({
     const pendingCall = nextCall.get(lead.id);
     // Include overdue pending jobs so Next Action / editors still surface them.
     const nextAt = pendingCall?.dueAt ?? null;
+    const followingAt = followingCall.get(lead.id) ?? null;
     const tally = contact.get(lead.id) ?? { calls: 0, texts: 0 };
     const waiting = waitingTooLong(
       cycle,
@@ -772,6 +781,7 @@ export default async function LeadListPage({
       outreachAt,
       outreach,
       nextAt,
+      followingAt,
       tally,
       waiting,
       attention,
@@ -868,6 +878,7 @@ export default async function LeadListPage({
       }),
       callsMade: row.tally.calls,
       pendingCallAt: row.nextAt ?? null,
+      followingCallAt: row.followingAt,
       callSteps: stepsForLead(callSteps, {
         closed: !isPracticeTestPhone(row.lead.phone_e164 || row.lead.phone) && (row.cycle === "signed" || row.cycle === "closed"),
         talked: row.cycle !== "contact",

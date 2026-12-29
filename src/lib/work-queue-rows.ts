@@ -177,6 +177,7 @@ function toQueueRow(
     tally: { calls: number; texts: number };
     outreachAt: string | undefined;
     nextAt: string | null;
+    followingAt: string | null;
     nextCall: { id: string; dueAt: string; tag: string | null; position: number } | undefined;
     nextTextId: string | null;
     nextTextDue: string | null;
@@ -246,6 +247,7 @@ function toQueueRow(
     callStart: dayOneFor(lead, sequenceInput),
     callsMade: input.tally.calls,
     pendingCallAt: input.nextAt,
+    followingCallAt: input.followingAt,
     callSteps: stepsForLead(input.callSteps, sequenceInput),
     priority: priority === "contract" || priority === "flagged",
     contactAt: lead.created_at,
@@ -508,6 +510,7 @@ export async function loadWorkQueueRows(
   }
 
   const nextCall = new Map<string, { id: string; dueAt: string; tag: string | null; position: number }>();
+  const followingCall = new Map<string, string>();
   const nextText = new Map<string, { id: string; dueAt: string }>();
   for (const job of jobRows ?? []) {
     if (!job.lead_id || !job.due_at || !job.id) continue;
@@ -524,6 +527,13 @@ export async function loadWorkQueueRows(
       nextCall.set(job.lead_id, { id: job.id, dueAt: job.due_at, tag: job.assigned_name, position });
     }
   }
+  for (const job of jobRows ?? []) {
+    if (job.queue !== "call" || !job.lead_id || !job.due_at) continue;
+    const current = nextCall.get(job.lead_id);
+    if (!current || job.due_at <= current.dueAt) continue;
+    const following = followingCall.get(job.lead_id);
+    if (!following || job.due_at < following) followingCall.set(job.lead_id, job.due_at);
+  }
 
   const callSteps = (stepRows ?? []) as (CallStep & { sequence: string })[];
   const docket = docketBaseUrl();
@@ -533,6 +543,7 @@ export async function loadWorkQueueRows(
       tally: contact.get(lead.id) ?? { calls: 0, texts: 0 },
       outreachAt: lastOutreach.get(lead.id),
       nextAt: nextCall.get(lead.id)?.dueAt ?? null,
+      followingAt: followingCall.get(lead.id) ?? null,
       nextCall: nextCall.get(lead.id),
       nextTextId: nextText.get(lead.id)?.id ?? null,
       nextTextDue: nextText.get(lead.id)?.dueAt ?? null,

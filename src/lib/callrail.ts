@@ -678,7 +678,7 @@ export async function setCallrailQualification(
   interactionId: string,
   status: CallrailQualification,
   lastWritten: CallrailQualification | null = null,
-  options: { allowDowngrade?: boolean } = {},
+  options: { allowDowngrade?: boolean; correctOwnWrite?: boolean } = {},
 ): Promise<SetCallrailQualificationResult> {
   const id = canonicalCallrailId(interactionId);
   if (!id || !callrailInteractionKind(id)) return "unchanged";
@@ -694,8 +694,16 @@ export async function setCallrailQualification(
   if (qualificationMatches(current, status)) return "unchanged";
   // Thumbs are once per person. Later QUALIFIED NO tags must not flip a prior thumbs up — unless
   // this is an explicit existing-client callback that should be thumbs down.
+  // The first call is different: if Intake Manager itself set thumbs up, a later Qualified No
+  // on that same lead puts thumbs down, as long as CallRail still shows what Intake Manager wrote.
+  const ownCorrection =
+    options.correctOwnWrite === true &&
+    status === "not_a_lead" &&
+    lastWritten === "good_lead" &&
+    current === "good_lead";
   if (
     !options.allowDowngrade &&
+    !ownCorrection &&
     status === "not_a_lead" &&
     (current === "good_lead" || current === "previously_marked_good_lead")
   ) {

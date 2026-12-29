@@ -403,7 +403,9 @@ async function applyQualificationToLeadInteractions(
       prior?.qualification === "good_lead" || prior?.qualification === "not_a_lead"
         ? prior.qualification
         : null;
-    const result = await setCallrailQualification(id, qualification, lastQual);
+    const result = await setCallrailQualification(id, qualification, lastQual, {
+      correctOwnWrite: qualification === "not_a_lead",
+    });
     if (result === "user_locked") {
       await remember(supabase, id, leadId, prior?.tags ?? [], "user", null);
       continue;
@@ -459,6 +461,7 @@ async function writeInteraction(
   if (qualification) {
     const qualResult = await setCallrailQualification(id, qualification, lastQual, {
       allowDowngrade: options.allowQualDowngrade,
+      correctOwnWrite: kind === "lead" && qualification === "not_a_lead",
     });
     if (qualResult === "user_locked") {
       await remember(supabase, id, leadId, desired, "user", null);
